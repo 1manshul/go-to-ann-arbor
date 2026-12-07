@@ -12,6 +12,7 @@ import { chuteNear, CASCADE_ENTRY } from './cascades.js';
 import { pierPush } from './river.js';
 import { PersonCrowd, PersonRig } from './pedestrians.js';
 import { cityUniforms } from './tsl-materials.js';
+import { onSeason } from './seasons.js';
 
 const STEP = 3; // metres between the points of the way down
 const RUN = 2400; // the longest run before they're put back in at the top
@@ -228,6 +229,10 @@ function buildRiverPeople(group) {
   }
 
   let frame = 0, lastGlow = -1;
+  // Lamp: out only in the paddling season, by Ann Arbor's date (seasons.js): kayaks mid-April to mid-October, the
+  // tubes late May to early September (the liveries' tubing season), none in the cold months
+  let kayakSeason = true, tubeSeason = true;
+  onSeason((d) => { kayakSeason = d >= 105 && d <= 290; tubeSeason = d >= 140 && d <= 250; });
   // `focus2`: the second player's view in split screen, near which they're drawn and posed too
   function update(dt, elapsed, focus, focus2 = null) {
     if (dt <= 0) return;
@@ -243,7 +248,8 @@ function buildRiverPeople(group) {
     lastGlow = glow;
     for (const p of people) {
       // (as the game opens, they're as the hour has them at once)
-      if (p.out !== day && (frame <= 1 || jumped || away(p.x, p.z) > OUT_OF_SIGHT)) p.out = day;
+      const want = day && (p.kayak ? kayakSeason : tubeSeason);
+      if (p.out !== want && (frame <= 1 || jumped || away(p.x, p.z) > OUT_OF_SIGHT)) p.out = want;
       if (!p.out) {
         if (p.kayak) { hulls.setMatrixAt(p.slot, none); cockpits.setMatrixAt(p.slot, none); paddles.setMatrixAt(p.slot, none); }
         else tubes.setMatrixAt(p.slot, none);

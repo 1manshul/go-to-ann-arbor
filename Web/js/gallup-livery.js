@@ -14,6 +14,7 @@ import { kayakGeometry, paddleGeometry } from './river-people.js';
 import { pierPush } from './river.js';
 import { PersonCrowd, PersonRig } from './pedestrians.js';
 import { cityUniforms } from './tsl-materials.js';
+import { onSeason } from './seasons.js';
 
 // the boathouse (OSM way 292066180) and its docks (ways 458993137-458993144), in metres east and south of Main & Liberty
 const LIVERY = { x: 3986, z: 306 };
@@ -344,6 +345,9 @@ function buildLivery(group) {
   // way up it, then stand about until they're out of sight
   const swimmers = [];
   let lastGlow = -1;
+  // (the livery's boats out only in its season, mid-April to mid-October by Ann Arbor's date: seasons.js)
+  let openSeason = true;
+  onSeason((d) => { openSeason = d >= 105 && d <= 290; });
   const ashore = (x, z) => riverDepth(x, z) <= 0.02;
   const findShore = (x, z) => {
     for (let d = 2; d <= 90; d += 2) {
@@ -550,7 +554,7 @@ function buildLivery(group) {
     }
     crowd.begin();
     // out on the water only by day (river-people.js does the same): each goes or comes back only out of sight
-    const glow = cityUniforms.uInteriorGlow.value, day = glow < 0.8;
+    const glow = cityUniforms.uInteriorGlow.value, day = glow < 0.8 && openSeason;
     const jumped = Math.abs(glow - lastGlow) > 0.3; // (a time button pressed: at once)
     lastGlow = glow;
     for (const b of npcs) {

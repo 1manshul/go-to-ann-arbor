@@ -1,4 +1,5 @@
 import { CROSSWALK } from './road-network.js';
+import { alongOpenSpan } from './terrain.js';
 
 // Lazily connected sidewalk tracks; junctions stay on the same curb island. Crosswalk tracks are separate,
 // and pedestrian-system.js checks traffic permissions before entering them.
@@ -12,10 +13,12 @@ function createPedestrianRoutes({ walkable, onSidewalk }, blockAt, trails = null
   };
 
   function clear(a, b, block = null) {
-    const steps = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z));
+    const steps = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z)), ux = (b.x - a.x) / (steps || 1), uz = (b.z - a.z) / (steps || 1);
     let x = a.x, z = a.z;
     for (let i = 0; i <= steps; i++) {
       const nx = a.x + (b.x - a.x) * i / (steps || 1), nz = a.z + (b.z - a.z) * i / (steps || 1);
+      // (Lamp: not in the air along a bridge's open span: terrain.js)
+      if (steps && alongOpenSpan(nx, nz, ux, uz, 4)) return false;
       if (!walkable(Math.min(x, nx) - 0.4, Math.max(x, nx) + 0.4, Math.min(z, nz) - 0.4, Math.max(z, nz) + 0.4)) return false;
       if (block && blockAt(nx, nz) !== block) return false;
       x = nx; z = nz;
@@ -23,10 +26,24 @@ function createPedestrianRoutes({ walkable, onSidewalk }, blockAt, trails = null
     return true;
   }
 
+  // A two-way road is a pair of directed edges along one centerline (one-way roads have a single edge): both share one
+  // set of sidewalks, laid out along the first of the pair asked for
+  const twins = new Map();
+  function twin(e) {
+    if (!twins.has(e)) twins.set(e, e.to.out.find((o) => o.to === e.from && o.dx * e.dx + o.dz * e.dz < -0.99) || null);
+    return twins.get(e);
+  }
+
   function along(e) {
     if (sidewalks.has(e)) return sidewalks.get(e);
+    const other = twin(e);
+    if (other && sidewalks.has(other)) {
+      sidewalks.set(e, sidewalks.get(other));
+      return sidewalks.get(e);
+    }
     const result = [];
     sidewalks.set(e, result);
+    if (other) sidewalks.set(other, result);
     // (Lamp: none along a freeway or its ramps, which have no sidewalks: road-network.js `freeway`)
     if (e.freeway) return result;
     // Two walking lines on each side leave room for people to pass or stop together.
@@ -105,10 +122,12 @@ function createPedestrianRoutes({ walkable, onSidewalk }, blockAt, trails = null
     const result = [], seen = new Set();
     junctions.set(n, result);
     for (const e of [...n.in, ...n.out]) {
-      if (seen.has(e)) continue;
-      seen.add(e);
-      const end = e.from === n ? 0 : 1;
-      for (const track of along(e)) if (!(end ? track.after : track.before)) result.push({ track, end });
+      for (const track of along(e)) {
+        if (seen.has(track)) continue;
+        seen.add(track);
+        const end = track.from === n ? 0 : 1; // (the track runs along whichever edge of a two-way pair laid it out)
+        if (!(end ? track.after : track.before)) result.push({ track, end });
+      }
     }
     for (const track of across(n)) result.push({ track, end: 0 }, { track, end: 1 });
     return result;
@@ -226,7 +245,7 @@ function createPedestrianRoutes({ walkable, onSidewalk }, blockAt, trails = null
     return result;
   }
 
-  function next(track, dir, goalX, goalZ) {
+  function next(track, dir, goalX, goalZ, penalty = null) {
     let best = null, bestScore = -Infinity;
     const a = point(track, dir > 0 ? 1 : 0);
     const gx = goalX - a.x, gz = goalZ - a.z, distance = Math.hypot(gx, gz) || 1;
@@ -234,7 +253,7 @@ function createPedestrianRoutes({ walkable, onSidewalk }, blockAt, trails = null
       const last = path[path.length - 1], target = last.track;
       const ux = target.ux * last.dir, uz = target.uz * last.dir;
       const back = ux * track.ux * dir + uz * track.uz * dir < -0.8;
-      const score = (ux * gx + uz * gz) / distance + Math.random() * 0.7 - (back ? 2 : 0);
+      const score = (ux * gx + uz * gz) / distance + Math.random() * 0.7 - (back ? 2 : 0) - (penalty ? penalty(path) : 0);
       if (score > bestScore) { best = path; bestScore = score; }
     }
     return best;
@@ -324,7 +343,10 @@ function createPedestrianRoutes({ walkable, onSidewalk }, blockAt, trails = null
     return result;
   }
 
-  return { along, across, next, canDodge, trailsNear };
+  // How much of a road an edge stands for, to spread people by sidewalk length: half of a two-way road
+  const share = (e) => (twin(e) ? 0.5 : 1);
+
+  return { along, across, next, canDodge, trailsNear, share };
 }
 
 export { createPedestrianRoutes };

@@ -10,7 +10,7 @@ import { MOTO_SPECS, buildMotoGeometry, createMotoMaterial } from './motorcycles
 // are all drawn; the bikes only within REACH of the camera. On foot, F beside a bike borrows it (`nearest`, `take`:
 // controllers.js enterOrExit, main.js getInOrOut), and it's gone from its stand for the rest of the visit. A car (or
 // a bike) run into a parked one sends it flying, tumbling, to land on its side and lie there (`strike`); it can still
-// be picked up and ridden from there.
+// be picked up and ridden from there. So can one thrown off a car's rack (`toss`: car-bikes.js).
 
 const REACH = 220;
 const SHOWN = 240;
@@ -99,6 +99,7 @@ function createBikeRacks(group, data) {
   }
   stands.count = si;
   docks.count = di;
+  stands.userData.fixedCount = docks.userData.fixedCount = true; // (set once: still culled square by square)
   stands.computeBoundingSphere();
   docks.computeBoundingSphere();
   group.add(stands, docks);
@@ -268,7 +269,26 @@ function createBikeRacks(group, data) {
     near.length = 0;
     for (const rack of racks) if (Math.abs(rack.x - cam.x) < REACH && Math.abs(rack.z - cam.z) < REACH) near.push(rack);
     near.sort((a, b) => Math.hypot(a.x - cam.x, a.z - cam.z) - Math.hypot(b.x - cam.x, b.z - cam.z));
+    near.push(loose);
     draw();
+  }
+
+  // A bike thrown off a car's rack (car-bikes.js), at (x, y, z) heading `yaw`, going (vx, vy, vz): it flies and lands
+  // as one struck off a stand does, then lies there to be picked up (the oldest few let go)
+  const loose = { slots: [], loose: true };
+  function toss(x, y, z, yaw, hex, vx, vy, vz) {
+    const s = { x, z, yaw, lean: 0, kind: 'bicycle', hex, down: false };
+    const a = Math.hypot(vx, vz);
+    s.fly = {
+      y, vx, vz, vy, q: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)),
+      ax: random() - 0.5, ay: (random() - 0.5) * 1.5, az: random() - 0.5, w: Math.min(12, 3 + a * 0.5),
+      bounces: 0, settle: 0, side: random() < 0.5 ? -1 : 1
+    };
+    loose.slots.push(s);
+    flying.add(s);
+    if (loose.slots.length > 16) { const old = loose.slots.shift(); flying.delete(old); taken.delete(old); }
+    if (!near.includes(loose)) near.push(loose);
+    return s;
   }
 
   // the bike nearest (x, z) within reach, scored by `facing` as the player's other choices are
@@ -292,7 +312,7 @@ function createBikeRacks(group, data) {
   }
 
   log(`[bike racks] ${racks.length - kiosks.length / 3} racks of ${si} stands, ${kiosks.length / 3} e-bike docks by the Diag`);
-  return { update, nearest, take, count: racks.length, spots: racks };
+  return { update, nearest, take, toss, count: racks.length, spots: racks };
 }
 
 async function buildBikeRacks(group) {

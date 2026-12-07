@@ -9,12 +9,12 @@
 // vertex by vertex, and what stands on it (buildings, trees, lamps, benches) is lifted whole to the lowest ground
 // under it, so nothing leans or floats. What moves asks groundHeight each frame.
 
-import { gpuOnly } from './gpu-only.js';
+import { gpuOnly, dropBuffers } from './gpu-only.js';
 import { b2bMissingBridges, b2bCrossings, onB2BBridge } from './b2b-route.js';
 import * as THREE from 'three/webgpu';
 import { float, texture, uniform, vec2, positionLocal, positionWorld, cameraPosition, normalize, abs, max, min } from 'three/tsl';
 import { hot, asset, log, work } from '../lamp-game.js';
-import { STADIUM, radiiAt, bowlSurface } from './stadium-shape.js';
+import { STADIUM, N as STADIUM_RAYS, RIM_Y, radiiAt, bowlSurface, setWallTops } from './stadium-shape.js';
 import { GEO } from './city-geodata.js';
 import { OVERPASSES } from './overpass-data.js';
 import { carveCascades, cascadeDepth, cascadeLevel } from './cascades.js';
@@ -61,6 +61,7 @@ async function readHeights(url) {
     if (g.river) {
       buildDecks(g, g.river);
       sideBySide(g.river.bridges);
+      clampUnderDecks(g);
       console.log(`[terrain] ${g.river.bridges.length} bridges`);
       if (g.river.overpassLog) console.log(`[terrain] ${g.river.overpassLog.length} freeway overpasses: ${g.river.overpassLog.join('; ')}`);
     }
@@ -69,6 +70,42 @@ async function readHeights(url) {
     console.warn('[terrain] no ground heights, the city stays flat:', error);
     return null;
   }
+}
+
+// Lamp: nothing of the ground stands up into or through a bridge's deck: under each street's or railway's deck, where it
+// stands clear of the ground (the layers don't follow it there: ground-core.js deckLayer), the city's fine heights are
+// held 0.3 m under its underside (river.js DECK_DEPTH), and its mesh is cut again. The survey's banks and fill under a
+// deck came up through its roadway in dark patches, and its own street's grading with them
+const UNDERSIDE = 0.95 + 0.3;
+function clampUnderDecks(g) {
+  const c = g.core;
+  if (!c) return;
+  const { x0, z0, step, size, cm } = c, per = new Map();
+  let n = 0;
+  for (const deck of g.river.bridges) {
+    if (deck.kind === 2) continue;
+    const P = deck.points;
+    for (let i = 0; i + 1 < P.length; i++) {
+      const a = P[i], b = P[i + 1], ex = b[0] - a[0], ez = b[1] - a[1], l2 = ex * ex + ez * ez || 1, r = deck.half;
+      const c0 = Math.max(0, Math.floor((Math.min(a[0], b[0]) - r - x0) / step)), c1 = Math.min(size - 1, Math.ceil((Math.max(a[0], b[0]) + r - x0) / step));
+      const w0 = Math.max(0, Math.floor((Math.min(a[1], b[1]) - r - z0) / step)), w1 = Math.min(size - 1, Math.ceil((Math.max(a[1], b[1]) + r - z0) / step));
+      for (let w = w0; w <= w1; w++) for (let k = c0; k <= c1; k++) {
+        const x = x0 + k * step, z = z0 + w * step, t = ((x - a[0]) * ex + (z - a[1]) * ez) / l2;
+        if (t < 0 || t > 1 || Math.hypot(x - a[0] - ex * t, z - a[1] - ez * t) > r) continue;
+        const s = a[2] + (b[2] - a[2]) * t, top = a[3] + (b[3] - a[3]) * t;
+        // (not within 10 m of its ends, where it comes down to meet the ground and its street runs on onto it)
+        if (Math.min(s, deck.length - s) < 10) continue;
+        const j = w * size + k, h = cm[j] * 0.01 + CORE_FLOOR, cap = top - UNDERSIDE;
+        if (top - h <= 0.1 || h <= cap) continue;
+        cm[j] = Math.max(0, Math.round((cap - CORE_FLOOR) * 100));
+        n++;
+        per.set(deck.name || `kind ${deck.kind}`, (per.get(deck.name || `kind ${deck.kind}`) || 0) + 1);
+      }
+    }
+  }
+  if (!n) return;
+  [c.split, g.coreUnder] = splitsOf(c, [CORE_TOLERANCE, UNDER_TOLERANCE], CORE_SMALLEST, SMALL_STRAY);
+  console.log(`[terrain] the ground under the bridges' decks held under them at ${n} points: ${[...per].map(([k, v]) => `${k} ${v}`).join(', ')}`);
 }
 
 // data/ground.bin.gz (GRD1, from build-ground.py): the city's ground on a 4 m grid from the USGS's 1 m survey, its
@@ -434,6 +471,22 @@ function streetOnward(name, end, dir, meters, anyName = false) {
   return out;
 }
 
+// GEO.rail's tracks' pieces within `pad` of a line S (Lamp), as [ax, az, bx, bz]
+function railSegs(S, pad) {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const [x, z] of S) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+  const segs = [];
+  for (const t of GEO.rail?.tracks || []) {
+    const p = t[0];
+    if (!Array.isArray(p)) continue;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      if (Math.max(p[i], p[i + 2]) < x0 - pad || Math.min(p[i], p[i + 2]) > x1 + pad || Math.max(p[i + 1], p[i + 3]) < z0 - pad || Math.min(p[i + 1], p[i + 3]) > z1 + pad) continue;
+      segs.push([p[i], p[i + 1], p[i + 2], p[i + 3]]);
+    }
+  }
+  return segs;
+}
+
 // For each point along a street's bridge, whether a railway runs under it there (GEO.rail's tracks crossing its line,
 // within 5 m of the track)
 function railsUnder(S) {
@@ -583,11 +636,51 @@ function streetDeck(g, r, b, gh) {
   const half = o ? w / 2 + (o.fw ? 0.6 : 1.5) : w / 2 + 1.5;
   const flip = o && S.length > 1 && o.pts.length >= 4 && (S[1][0] - S[0][0]) * (o.pts[2] - o.pts[0]) + (S[1][1] - S[0][1]) * (o.pts[3] - o.pts[1]) < 0;
   const sw = !o ? 3 : flip ? ((o.sw & 1) << 1) | ((o.sw & 2) >> 1) : o.sw;
-  const deck = { kind: 0, w, name, level: false, half, length: s, overpass: !!o, freeway: !!o?.fw, sw, over: o?.over || [],
+  // (Lamp) a street's own bridge (o.rail set) over a railway or another street; where the map has it on fill between its
+  // spans (o.fill: E Stadium Blvd between the tracks and S State St), it runs on that fill walled (river.js), the land
+  // under it at its grade (build-ground.py), not open air. Each point's piece of the bridge's way: the nearest
+  const own = !!o;
+  const onFill = S.map(([x, z]) => {
+    if (!o?.fill) return false;
+    let best = Infinity, k = -1;
+    for (let j = 0; j + 3 < o.pts.length; j += 2) {
+      const ax = o.pts[j], az = o.pts[j + 1], fx = o.pts[j + 2] - ax, fz = o.pts[j + 3] - az, m2 = fx * fx + fz * fz || 1;
+      const t = ((x - ax) * fx + (z - az) * fz) / m2;
+      if (t < 0 || t > 1) continue;
+      const d = Math.hypot(x - ax - fx * t, z - az - fz * t);
+      if (d < best) { best = d; k = j / 2; }
+    }
+    return k >= 0 && best < 3 && o.fill[k] === 0;
+  });
+  // (and its spans as wide as the deck: where a railway or a road crosses under it at a skew, its tracks pass under the
+  // deck's edges well along from where they cross its middle, and a wall stood across them there)
+  if (own) {
+    const under = [...railSegs(S, half + 8).map((q) => [...q, 2.6]), ...roadsKept(S, o.over)];
+    const cross = (i) => {
+      const a = S[Math.max(0, i - 1)], b = S[Math.min(S.length - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const nx = -(b[1] - a[1]) / l, nz = (b[0] - a[0]) / l;
+      // the deck's cross-section at i, from edge to edge, against each piece under it
+      for (let k = -1; k <= 1; k += 1 / 8) {
+        const x = S[i][0] + nx * half * k, z = S[i][1] + nz * half * k;
+        for (const [ax, az, bx, bz, r] of under) {
+          const fx = bx - ax, fz = bz - az, m2 = fx * fx + fz * fz || 1, u = Math.min(1, Math.max(0, ((x - ax) * fx + (z - az) * fz) / m2));
+          if (Math.hypot(x - ax - fx * u, z - az - fz * u) <= r) return r === 2.6 ? 'rail' : 'road';
+        }
+      }
+      return null;
+    };
+    for (let i = 0; i < S.length; i++) {
+      const c = cross(i);
+      if (c === 'rail') overRail[i] = true;
+      else if (c === 'road') overRoad[i] = true;
+    }
+  }
+  const deck = { kind: 0, w, name, level: false, half, length: s, overpass: !!o, own, freeway: !!o?.fw, sw, over: o?.over || [],
     keep: o ? roadsKept(S, o.over) : null, gaps: joinGaps(S, L, H, G, name, o?.over || [], half), crossers: roadsNear(S, name, half),
     // [x, z, along, top, over the water, not the ground (a road crosses under: onDeck), a railway under it, the ground,
-    // (Lamp) open air under it (not the ground either)]
-    points: S.map((p, i) => [p[0], p[1], L[i], H[i], wet[i], overRoad[i], overRail[i], G[i], !!o && !wet[i] && H[i] - G[i] > 3.15]) };
+    // (Lamp) open air under it (not the ground either), on a street's own bridge's fill between its spans]
+    points: S.map((p, i) => [p[0], p[1], L[i], H[i], wet[i], overRoad[i], overRail[i], G[i], !!o && !wet[i] && H[i] - G[i] > 3.15 && !(onFill[i] && !overRoad[i] && !overRail[i]),
+    onFill[i] && !overRoad[i] && !overRail[i]]) };
   return { S, deck };
 }
 
@@ -939,18 +1032,55 @@ function digBowl(g) {
     reach = Math.max(reach, rOut);
   }
   g.stadiumGround = low;
+  // Lamp: an apron round the outside of the wall, APRON m wide, smoothed out of the hill's bumps: level at the wall
+  // with the ground round it (each ray's own at the apron's edge, averaged round the ring, so it meets the streets as
+  // they lie), easing out to the ground as it was; and where that's under the concourse, banked up to just under it,
+  // so a car drives up and over the low wall into the stadium from anywhere round it
+  const APRON = 22, FLAT = 4, NA = 144, edge = [];
+  for (let k = 0; k < NA; k++) {
+    const a = (k / NA) * Math.PI * 2, rOut = radiiAt(a)[1];
+    edge.push(at(STADIUM.cx + Math.cos(a) * (rOut + APRON), STADIUM.cz + Math.sin(a) * (rOut + APRON)));
+  }
+  const wallFoot = edge.map((_, k) => {
+    let sum = 0;
+    for (let d = -6; d <= 6; d++) sum += edge[(k + d + NA) % NA];
+    return Math.max(low + 5.6 - 0.4, sum / 13);
+  });
+  const footAt = (a) => {
+    let f = (a / (Math.PI * 2)) * NA;
+    f = ((f % NA) + NA) % NA;
+    const k = Math.floor(f), u = f - k;
+    return wallFoot[k] * (1 - u) + wallFoot[(k + 1) % NA] * u;
+  };
+  // the wall's curb, 0.4 m over the concourse or the apron at its foot (stadium-shape.js wallTopAt)
+  setWallTops(Array.from({ length: STADIUM_RAYS + 1 }, (_, k) => Math.max(RIM_Y, footAt((k / STADIUM_RAYS) * Math.PI * 2) - low) + 0.4));
+  const reachOut = reach + APRON + g.step;
+  const a0 = Math.floor((STADIUM.cx - reachOut - g.x0) / g.step), a1 = Math.ceil((STADIUM.cx + reachOut - g.x0) / g.step);
+  const b0 = Math.floor((STADIUM.cz - reachOut - g.z0) / g.step), b1 = Math.ceil((STADIUM.cz + reachOut - g.z0) / g.step);
+  for (let r = b0; r <= b1; r++) for (let c = a0; c <= a1; c++) {
+    const x = g.x0 + c * g.step, z = g.z0 + r * g.step, dx = x - STADIUM.cx, dz = z - STADIUM.cz;
+    const a = Math.atan2(dz, dx), out = Math.hypot(dx, dz) - radiiAt(a)[1];
+    if (out < 0 || out >= APRON) continue;
+    const u = Math.max(0, out - FLAT) / (APRON - FLAT), s = u * u * (3 - 2 * u), i = r * g.cols + c;
+    g.heights[i] = footAt(a) + (g.heights[i] - footAt(a)) * s;
+  }
   const c0 = Math.floor((STADIUM.cx - reach - g.x0) / g.step), c1 = Math.ceil((STADIUM.cx + reach - g.x0) / g.step);
   const r0 = Math.floor((STADIUM.cz - reach - g.z0) / g.step), r1 = Math.ceil((STADIUM.cz + reach - g.z0) / g.step);
   for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    // (outside the wall: the apron)
+    if (bowlSurface(g.x0 + c * g.step, g.z0 + r * g.step) === null) continue;
     // the lowest of the surface around the sample, so the ground between samples stays under it too
+    // (and under the concourse, filled or dug to just under it, by the concourse's own surface round it: so the apron
+    // outside meets it at the wall with no dip)
+    const onConcourse = bowlSurface(g.x0 + c * g.step, g.z0 + r * g.step) >= RIM_Y;
     let s = Infinity;
     for (const [u, v] of [[0, 0], [-0.5, 0], [0.5, 0], [0, -0.5], [0, 0.5]]) {
       const b = bowlSurface(g.x0 + (c + u) * g.step, g.z0 + (r + v) * g.step);
-      if (b !== null) s = Math.min(s, b);
+      if (b !== null && (!onConcourse || b >= RIM_Y)) s = Math.min(s, b);
     }
     if (s === Infinity) continue;
     const i = r * g.cols + c;
-    g.heights[i] = Math.min(g.heights[i], low + s - 1.5);
+    g.heights[i] = onConcourse ? low + s - 0.5 : Math.min(g.heights[i], low + s - 1.5);
   }
 }
 
@@ -1000,6 +1130,41 @@ function streetDeckTop(x, z, name) {
   return null;
 }
 const OVERPASS_STREETS = new Set(OVERPASSES.map((o) => o.name));
+
+// Whether (x, z) lies along a bridge's open span going the way (ux, uz), on it or within `pad` of its edge (Lamp): a
+// city sidewalk's walking line there runs in the air beside the deck, and walkers on it walked the ground far under it
+// (along the tracks under Fuller St), so none walks it (pedestrian-routes.js)
+function alongOpenSpan(x, z, ux, uz, pad) {
+  const list = grid?.river?.buckets.get(bucketKey(Math.floor(x / BUCKET), Math.floor(z / BUCKET)));
+  if (!list) return false;
+  for (const { deck, a, b } of list) {
+    if (deck.kind !== 0 || !(a[5] || b[5] || a[6] || b[6] || a[8] || b[8])) continue;
+    const ex = b[0] - a[0], ez = b[1] - a[1], l2 = ex * ex + ez * ez || 1;
+    const t = ((x - a[0]) * ex + (z - a[1]) * ez) / l2;
+    if (t < 0 || t > 1 || Math.hypot(x - a[0] - ex * t, z - a[1] - ez * t) > deck.half + pad) continue;
+    if (Math.abs(ux * ex + uz * ez) / Math.sqrt(l2) > 0.7) return true;
+  }
+  return false;
+}
+
+// The ground for someone walking at (x, z) along the way (ux, uz) (Lamp): on a street's bridge they walk along, its deck;
+// crossing under one (a sidewalk passing beneath it), the ground. Walkers on E Stadium Blvd's sidewalks walked the
+// ground under its spans, along the railroad's tracks
+function walkTop(x, z, ux, uz) {
+  const list = grid?.river?.buckets.get(bucketKey(Math.floor(x / BUCKET), Math.floor(z / BUCKET)));
+  if (list) {
+    for (const { deck, a, b } of list) {
+      if (deck.kind !== 0) continue;
+      const ex = b[0] - a[0], ez = b[1] - a[1], l2 = ex * ex + ez * ez || 1;
+      const t = ((x - a[0]) * ex + (z - a[1]) * ez) / l2;
+      if (t < -0.05 || t > 1.05) continue;
+      const u = Math.min(1, Math.max(0, t));
+      if (Math.hypot(x - a[0] - ex * u, z - a[1] - ez * u) > deck.half) continue;
+      if (Math.abs(ux * ex + uz * ez) / Math.sqrt(l2) > 0.7) return deckTop(x, z);
+    }
+  }
+  return groundHeight(x, z);
+}
 
 // The ground at (x, z) for something standing at height `at` (Lamp): over a road a bridge crosses, the deck for one up
 // on it and the road for one under it (an overpass's wheels and tilt, traffic.js)
@@ -1821,6 +1986,40 @@ async function forgetSavedFlats(layer) {
       if (layer.flat.get(k)) layer.flat.set(k, SAVED);
     }
   } catch {}
+  if (TIER.name === 'phone') storeFlats(layer);
+}
+
+// On a phone the flat tiles not cut yet are put in the database too, a few at a time once the city is up, and read
+// back when they're wanted: kept in the script, the whole town's came to about a hundred megabytes on a first play,
+// as much again as the phone's browser could spare. This marks one put away.
+const STORED = 'stored';
+const flatName = (layer, k) => `${layer.key}/flat/${k}`;
+async function storeFlats(layer) {
+  const db = await tileDatabase();
+  if (!db) return;
+  // (after the start, when the loading's own peak has passed)
+  await new Promise((done) => setTimeout(done, 20000));
+  let there;
+  try {
+    there = new Set(await asked(db.transaction('tiles').objectStore('tiles').getAllKeys(IDBKeyRange.bound(`${layer.key}/flat/`, `${layer.key}/flat/\uffff`))) || []);
+  } catch { return; }
+  // (a few megabytes a write: each is copied once more as it goes)
+  let batch = [], bytes = 0;
+  const flush = async () => {
+    const list = batch;
+    batch = []; bytes = 0;
+    if (list.length && !(await writeTiles(list.map(([k, t]) => [flatName(layer, k), t])))) return false;
+    for (const [k, t] of list) if (layer.flat.get(k) === t) layer.flat.set(k, STORED);
+    return true;
+  };
+  for (const [k, t] of layer.flat) {
+    if (!t?.attrs) continue;
+    if (there.has(flatName(layer, k))) { layer.flat.set(k, STORED); continue; }
+    batch.push([k, t]);
+    for (const a of t.attrs) bytes += a.array.byteLength;
+    if (bytes > 4e6 && !(await flush())) return;
+  }
+  await flush();
 }
 
 // Takes a ground layer's job (setOnTerrain) to stream: a group in the mesh's place, filled with its tiles near (x, z)
@@ -1888,10 +2087,14 @@ async function buildTiles(list, now = false) {
   const FAILED = 0;
   const flats = await Promise.all(missing.map(async ([[layer, k]]) => {
     if (!layer.make) {
-      const flat = layer.flat.get(k);
+      let flat = layer.flat.get(k);
+      if (flat === STORED) flat = (await readTiles([flatName(layer, k)]))[0] || SAVED;
       if (flat !== SAVED) return flat;
-      // let go as saved, but not found there now: asked again a little later
-      log(`[stream] ${layer.group.name} ${k}: its saved tile is missing`);
+      // let go as saved, but not found there now (the browser cleared some of its storage): asked again a little
+      // later, and after a third miss no more, the coarse ground under the town showing there instead
+      const misses = (layer.misses ||= new Map()).set(k, (layer.misses.get(k) || 0) + 1).get(k);
+      log(`[stream] ${layer.group.name} ${k}: its saved tile is missing${misses >= 3 ? ', left out' : ''}`);
+      if (misses >= 3) layer.flat.delete(k);
       stream.retryAt = performance.now() + 4000;
       return FAILED;
     }
@@ -1970,8 +2173,13 @@ function updateGroundStreaming(x, z, x2 = NaN, z2 = NaN) {
     if (top.isScene) { layer.placed = true; layer.away = 0; } else if (layer.placed) layer.away++;
     for (const [k, mesh] of layer.built) {
       if (tileDistance(k, x, z) < stream.radius + AWAY || (two && tileDistance(k, x2, z2) < stream.radius + AWAY)) continue;
-      mesh?.removeFromParent();
-      mesh?.geometry.dispose();
+      if (mesh) {
+        mesh.removeFromParent();
+        // (its buffers, and its render objects and bindings too: a geometry's dispose leaves those in the renderer)
+        dropBuffers([...Object.values(mesh.geometry.attributes), mesh.geometry.index]);
+        mesh.geometry.dispose();
+        mesh.dispatchEvent({ type: 'dispose' });
+      }
       layer.built.delete(k);
       changed = true;
     }
@@ -2152,18 +2360,23 @@ function setOnTerrain(root, tolerance = 0.16) {
 // only its depth changes, by what a lift of `lift` comes to at the angle it's seen from (capped far off at a glance).
 // On the city's mesh both are cut along the same triangles, so this only keeps two layers at nearly one height from
 // flickering into each other far off, where the depth buffer can't tell a few millimetres apart.
-function drawOver(mat, lift = LIFT.over) {
+// How far toward the camera a layer lying `lift` over another is drawn: the depth between two flat layers a few
+// millimetres apart is lost far off at a glancing angle, where they flicker through each other, so the pull grows as
+// the view flattens (never more than half the way to the camera)
+function pullToCamera(lift) {
   const toCamera = cameraPosition.sub(positionWorld);
   const dir = normalize(toCamera);
-  const pull = min(float(lift).div(max(abs(dir.y), 0.02)), toCamera.length().mul(0.5));
-  mat.positionNode = positionLocal.add(dir.mul(pull));
+  return dir.mul(min(float(lift).div(max(abs(dir.y), 0.02)), toCamera.length().mul(0.5)));
+}
+function drawOver(mat, lift = LIFT.over) {
+  mat.positionNode = positionLocal.add(pullToCamera(lift));
   mat.polygonOffset = false;
   return mat;
 }
 
 export {
-  drawOver, cityGround,
-  GROUND_ORDER, loadTerrain, riverBridges, setPools, groundHeight, deckTop, groundNear, streetDeckTop, OVERPASS_STREETS, groundUnderStreets, riverbedHeight, riverDepth, riverFlow, nearestWater, waterLevel, bridgeDecks, footbridgeTop, riverGaps, groundUnder, stadiumGround, groundSlope, groundTilt, groundHeightNode,
+  drawOver, pullToCamera, cityGround,
+  GROUND_ORDER, loadTerrain, riverBridges, setPools, groundHeight, deckTop, groundNear, streetDeckTop, OVERPASS_STREETS, walkTop, alongOpenSpan, groundUnderStreets, riverbedHeight, riverDepth, riverFlow, nearestWater, waterLevel, bridgeDecks, footbridgeTop, riverGaps, groundUnder, stadiumGround, groundSlope, groundTilt, groundHeightNode,
   tessellate, drapeGeometry, liftGeometry, liftInstances, setOnTerrain,
   streamGround, updateGroundStreaming, putStreamedGround, groundStreamStats, groundStreamCenter, groundStreamBytes, streamFromSquares, streamNear
 };

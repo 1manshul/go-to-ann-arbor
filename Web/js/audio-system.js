@@ -5,6 +5,7 @@ import { CityAcoustics } from './audio-acoustics.js';
 import { playRailHorn, createBellVoice } from './rail-sounds.js';
 import { createRideVoice, ringBell } from './audio-ride.js';
 import { TIER, XBOX } from './device-tier.js';
+import { groundHeight } from './terrain.js';
 // Lamp: Burton Tower's bells, self-contained (burton-bells.js)
 import { BELL_REACH, playBells, BurtonBells } from './burton-bells.js';
 
@@ -74,7 +75,7 @@ function fitResources(context, resources) {
 // [ref distance, range] (m) of each animal's call
 // the Cube's clang when a car hits it (the-cube.js), heard across Regents Plaza
 // and a playground swing's chain creaking on its hook (playgrounds.js), heard across the playground
-const STEEL_REACH = { clang: [5, 140], creak: [1.5, 30] };
+const STEEL_REACH = { clang: [5, 140], creak: [1.5, 30], backup: [14, 160] };
 const ANIMAL_REACH = { chatter: [1.5, 30], quack: [3, 70], honk: [6, 150], hiss: [1.2, 18], wingbeat: [2, 40], hawk: [40, 420], snort: [4, 90], coo: [1.2, 22], caw: [6, 160], chirp: [1, 28] };
 
 // Direct sound is muffled behind buildings; the shared reflection path keeps some diffuse sound around corners.
@@ -300,7 +301,7 @@ class CityAudioSystem {
       const hash = Math.sin(source.seed * 127.1 + 311.7) * 43758.5453;
       const variation = hash - Math.floor(hash);
       state = { variation, phase: source.phase, grounded: source.grounded, x: source.x, z: source.z,
-        signal: now + variation, horn: now + 8 + variation * 13, stopped: 0, stepSequence: 0 };
+        signal: now + variation, horn: now + 8 + variation * 13, stopped: 0, stepSequence: 0, warning: false, warned: -Infinity };
       this.states.set(source.id, state);
     }
     return state;
@@ -606,6 +607,38 @@ class CityAudioSystem {
     smooth(v.body.frequency, 1800 + Math.min(speed, 35) * 40, now, 0.08);
   }
 
+  // A car's nitrous, open (`on` 0..1, controllers.js updateCar): the gas's hiss through the lines, under a deeper,
+  // heavier note from the engine as it takes the extra charge. Made the first time it's used
+  nitrous(on, speed) {
+    if (!this.ready || !this.context) return;
+    const ctx = this.context, now = ctx.currentTime;
+    let v = this.nosVoice;
+    if (!v) {
+      if (on < 0.02) return;
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.resources.noise;
+      noise.loop = true;
+      const hissHigh = ctx.createBiquadFilter();
+      hissHigh.type = 'highpass'; hissHigh.frequency.value = 2600; hissHigh.Q.value = 0.5;
+      const hissBand = ctx.createBiquadFilter();
+      hissBand.type = 'peaking'; hissBand.frequency.value = 5200; hissBand.Q.value = 0.8; hissBand.gain.value = 6;
+      const hiss = ctx.createGain(); hiss.gain.value = 0;
+      const low = ctx.createBiquadFilter();
+      low.type = 'lowpass'; low.frequency.value = 95; low.Q.value = 1.4;
+      const rumble = ctx.createGain(); rumble.gain.value = 0;
+      noise.connect(hissHigh).connect(hissBand).connect(hiss).connect(this.mix);
+      noise.connect(low).connect(rumble).connect(this.mix);
+      noise.start(now);
+      v = this.nosVoice = { noise, hiss, rumble, low };
+    }
+    const level = this.enabled && this.context.state === 'running' && !document.hidden ? on : 0;
+    if (level <= 0.02 && v.quiet) return;
+    v.quiet = level <= 0.02;
+    smooth(v.hiss.gain, level * 0.07, now, level > 0.02 ? 0.06 : 0.18);
+    smooth(v.rumble.gain, level * (1.1 + Math.min(1, speed / 40) * 0.6), now, level > 0.02 ? 0.1 : 0.25);
+    smooth(v.low.frequency, 80 + Math.min(speed, 60) * 0.9, now, 0.2);
+  }
+
   // The road under the player's own wheels and the bicycle's gear changes (audio-ride.js): brick's drumming, gravel's
   // crunch, a boardwalk's planks, a wet road's hiss (from `surface` and `roadWet`, controllers.js feelRoad), and a
   // derailleur's click at each of the bicycle's shifts (`shifts`, updateCyclist). Made the first time there's any to hear
@@ -832,6 +865,11 @@ class CityAudioSystem {
     for (const source of sources.motors) {
       if (source.player || source.kind === 'helicopter' || source.kind === 'cyclist') continue;
       const state = this.state(source, now);
+      // a driver who sees the player about to hit it sounds its horn as it reacts
+      if (source.warning && !state.warning && now - state.warned > 2) {
+        if (this.emit('horn', source, { intensity: 0.8, priority: true })) state.warned = this.lastHorn = now;
+      }
+      state.warning = source.warning;
       state.stopped = source.blocked ? state.stopped + dt : 0;
       // Ann Arbor drivers wait: a short tap only after a long hold-up, not New York's leaning on the horn
       if (state.stopped > 12 && now > state.horn && now - this.lastHorn > 15) {
@@ -841,7 +879,8 @@ class CityAudioSystem {
         }
       }
     }
-    Object.assign(this.windParams, { speed: Math.min(sources.motion, 50), altitude: position.y, traffic: sources.traffic * (this.muffle ?? 1), night: night ? 1 : 0, enclosure });
+    // (the wind by the height over the ground there: the town's hills reach 100 m over its river)
+    Object.assign(this.windParams, { speed: Math.min(sources.motion, 50), altitude: Math.max(0, position.y - groundHeight(position.x, position.z)), traffic: sources.traffic * (this.muffle ?? 1), night: night ? 1 : 0, enclosure });
     this.wind.update(this.windParams, now);
   }
 

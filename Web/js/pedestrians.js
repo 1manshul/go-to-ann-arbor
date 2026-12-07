@@ -2614,7 +2614,8 @@ class PersonRig {
    * Paddling a kayak: sitting on `seat` in `root`'s cockpit (its space, +Z forward), legs out straight under the deck,
    * hands on the paddle's shaft at `hands` (left then right, in the root's space); `twist` turns the chest into the stroke.
    */
-  paddle(root, seat, hands, twist = 0) {
+  // (`chair`: sat on a seat at the wheel of a boat, knees bent, feet on the floor)
+  paddle(root, seat, hands, twist = 0, chair = false) {
     const s = this.s;
     this.gait = 0;
     this.run = 0;
@@ -2646,10 +2647,11 @@ class PersonRig {
       this.limb(LIMB.upperArm[i], LIMB.forearm[i], _shoulder, _target, UPPER_ARM * s, (FOREARM + 0.07) * s, _pole, _fwd, side * ARM_BIND_ABDUCTION);
 
       // legs out in front, knees a little up, toes pointing up at the deck
-      toWorld(_target.set(seat.x + side * 0.15 * s, seat.y + 0.06 * s, seat.z + 0.8 * s));
+      if (chair) toWorld(_target.set(seat.x + side * 0.13 * s, seat.y - 0.22 * s, seat.z + 0.46 * s));
+      else toWorld(_target.set(seat.x + side * 0.15 * s, seat.y + 0.06 * s, seat.z + 0.8 * s));
       this.jointFrom(BONE.PELVIS, LIMB.thigh[i], _qPelvis, _pelvis, _hip);
       const ankle = this.solveLeg(i, _hip, _target, this.yaw);
-      this.writeFoot(i, ankle, _qa.copy(_qRoot).multiply(qX(_q, -1.1)), 0);
+      this.writeFoot(i, ankle, _qa.copy(_qRoot).multiply(qX(_q, chair ? -0.15 : -1.1)), 0);
     }
   }
 

@@ -5,7 +5,8 @@
 // bike that runs a wheel through one is jolted (`jolt`, called from controllers.js), with a thump in main.js.
 import * as THREE from 'three/webgpu';
 import { nearestRoads } from './city-config.js';
-import { groundHeight, groundTilt } from './terrain.js';
+import { groundHeight, groundTilt, drawOver } from './terrain.js';
+import { ROAD_LAYER_PULL } from './ground-lifts.js';
 
 const CELL = 20;
 const lin = (hex) => new THREE.Color(hex);
@@ -68,10 +69,8 @@ function buildPotholes(group, data) {
     holes.push({ x: hx, z: hz, r, yaw: (i * 2.399) % (Math.PI * 2), hitAt: -1 });
   }
 
-  const mat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 });
-  mat.polygonOffset = true;
-  mat.polygonOffsetFactor = -3;
-  mat.polygonOffsetUnits = -3;
+  // over the asphalt and any paving on it, under the paint, the more so the flatter it's seen (ROAD_LAYER_PULL)
+  const mat = drawOver(new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 }), ROAD_LAYER_PULL.patch);
   const mesh = new THREE.InstancedMesh(potholeGeometry(), mat, Math.max(1, holes.length));
   mesh.name = 'PotholePatches';
   mesh.receiveShadow = true;

@@ -37,6 +37,7 @@ import {
   min,
   max,
   clamp,
+  exp,
   mix,
   step,
   smoothstep,
@@ -65,10 +66,12 @@ import {
   int,
   uniformArray,
   vertexStage,
-  Discard
+  Discard,
+  materialReference
 } from 'three/tsl';
 import { TOWN_BOUNDS } from './city-config.js';
-import { groundHeightNode } from './terrain.js';
+import { groundHeightNode, pullToCamera } from './terrain.js';
+import { ROAD_LAYER_PULL } from './ground-lifts.js';
 import { CASCADE_WAVES } from './cascades.js';
 import { hot } from '../lamp-game.js';
 import { onSeason } from './seasons.js';
@@ -99,6 +102,10 @@ cityUniforms.uShopGlass ??= uniform(0);
 // kind drop (or open) their leaves one by one over a couple of weeks. And how dormant the lawns are, 0 green to 1 straw
 cityUniforms.uTreeLeaves ??= uniformArray(Array.from({ length: 8 }, () => new THREE.Vector4(1, 0, 1, 0)), 'vec4');
 cityUniforms.uLawnDormant ??= uniform(0);
+// 1 in the weeks before Christmas (holidays.js): the trees in the windows
+cityUniforms.uFestive ??= uniform(0);
+// the night of Hanukkah, 1 to 8, or 0 (holidays.js): the candles lit on the menorahs in the windows
+cityUniforms.uMenorah ??= uniform(0);
 // Lamp: fallen leaves on the lawns. How much of the trees' fall is lying on the ground today, 0 to 1 (trees.js, by the
 // season), and where: a coarse map of the leaf-dropping trees' crowns over the town (trees.js `bakeLitter`, filled
 // once the trees are known; LITTER_SIZE square, r 0 to 1), placed by uLitterBox (min x, min z, 1 / width, 1 / depth)
@@ -124,6 +131,30 @@ onSeason((day) => {
 const hash2D = Fn(([p]) => {
   return fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
 });
+
+// A menorah on a window's sill, 56 cm tall, seen from outside: `x` metres to the viewer's right of its middle, `y` up
+// from the sill, `px` a pixel's size there. Its brass and candles (`body`), and its flames with their glow (`flame`).
+// The candles are lit from the right as it's seen from indoors: from out here, the left; the raised one always.
+function menorahNodes(x, y, px) {
+  const P = float(0.07), AA = max(float(px), 0.002);
+  const line = (d, w) => smoothstep(max(w, AA.mul(0.7)).add(AA.mul(0.5)), max(w, AA.mul(0.7)).sub(AA.mul(0.5)), d);
+  const r = length(vec2(x, y.sub(0.36)));
+  const ri = clamp(floor(r.div(P).add(0.5)), 1, 4);
+  const arcs = line(abs(r.sub(ri.mul(P))), float(0.012)).mul(step(y, 0.36));
+  const stem = line(abs(x), float(0.014)).mul(step(y, 0.42)).mul(step(0, y));
+  const base = step(abs(x), float(0.13).sub(y.mul(1.2))).mul(step(y, 0.05)).mul(step(0, y));
+  const s = clamp(floor(x.div(P).add(0.5)), -4, 4);
+  const mid = step(abs(s), 0.5);
+  const dx = abs(x.sub(s.mul(P)));
+  const y0 = mix(float(0.36), float(0.42), mid);
+  const candles = line(dx, float(0.013)).mul(step(y0, y)).mul(step(y, y0.add(0.1)));
+  const k = s.add(mix(float(3), float(4), step(s, 0)));
+  const litNow = max(mid, step(k.add(0.5), cityUniforms.uMenorah));
+  const d = vec2(dx, y.sub(y0).sub(0.13));
+  const flame = smoothstep(1.0, 0.35, length(d.div(vec2(max(0.018, AA), max(0.034, AA)))));
+  const halo = exp(dot(d, d).div(-0.0045)).mul(0.3);
+  return { body: clamp(max(max(arcs, stem), base), 0, 1), candles: clamp(candles, 0, 1), flame: clamp(flame, 0, 1).mul(litNow), halo: halo.mul(litNow) };
+}
 
 // Smooth 2D value noise in TSL
 const noise2D = Fn(([p]) => {
@@ -241,6 +272,24 @@ const groundSkyAONode = () => float(0.78);
 // Material caches to prevent duplicate WebGPU WGSL shader compilation across blocks & landmarks
 const _curtainWallCache = new Map();
 const _preWarCache = new Map();
+// Lamp: a facade style's colours and sizes are read from its own material as it's drawn (materialReference), so the
+// styles of one shape (their window proportions, corner piers and where they're laid out) share one node graph, and
+// three.js builds its shader once for all of them, not once a style: kept here by that shape
+const _facadeNodes = new Map();
+const FACADE_NODES = ['aoNode', 'colorNode', 'roughnessNode', 'normalNode', 'emissiveNode', 'maskNode', 'maskShadowNode'];
+function facadeNodesFor(key, mat) {
+  const nodes = _facadeNodes.get(key);
+  if (!nodes) return false;
+  for (const k of FACADE_NODES) if (nodes[k]) mat[k] = nodes[k];
+  if (nodes.wholeShadow) mat.userData.wholeShadow = true;
+  return true;
+}
+function keepFacadeNodes(key, mat) {
+  const nodes = {};
+  for (const k of FACADE_NODES) if (mat[k]) nodes[k] = mat[k];
+  nodes.wholeShadow = !!mat.userData.wholeShadow;
+  _facadeNodes.set(key, nodes);
+}
 
 // Camera-independent facade frame: the view/world normal round trip can change the dominant axis on 45-degree
 // walls. Resolve near-ties in the vertex shader and keep that choice flat across each face.
@@ -378,6 +427,40 @@ const evaluateApartmentInterior = Fn(([uCoord, vCoord, winUV, cellId, winWNode, 
   const falloff = mix(float(1.0), float(0.42), q.z);
   const shadedRoom = shellCol.mul(shellAO).mul(falloff).toVar();
 
+  // Before Christmas (holidays.js) some rooms have a lit tree standing a metre in from one of their windows
+  const litTree = float(0).toVar();
+  If(cityUniforms.uFestive.greaterThan(0.5).and(lod.lessThan(0.95)).and(fract(seed1.mul(13.7).add(seed2.mul(5.1))).lessThan(0.42)), () => {
+    const tz = float(1.0).div(dirZ);
+    const bay = floor(seed3.mul(roomBays)).add(0.5).div(roomBays).sub(0.5).mul(roomW);
+    const px = originX.add(dirX.mul(tz)).sub(bay).toVar(), py = originY.add(dirY.mul(tz)).add(halfH).toVar();
+    const h = py.div(2.0);
+    const tier = fract(h.mul(5.0));
+    const wide = float(1).sub(h).mul(0.62).mul(float(1.12).sub(tier.mul(0.3))).add(0.03);
+    const tree = step(abs(px), wide).mul(step(0.15, h)).mul(step(h, 1.0));
+    const star = step(abs(px).add(abs(py.sub(2.06))), 0.12);
+    const shown = max(tree, star).mul(step(tz, t)).mul(float(1).sub(lod)).toVar();
+    const g = vec2(px, py).div(0.17), id = floor(g);
+    const bh = hash2D(id.add(roomId.mul(3.1)));
+    const bd = length(fract(g).sub(0.5).add(vec2(bh.sub(0.5), fract(bh.mul(7.3)).sub(0.5)).mul(0.4)));
+    const bulb = smoothstep(0.3, 0.14, bd).mul(step(0.3, bh)).add(smoothstep(0.75, 0.0, bd).mul(0.1));
+    const hue = fract(bh.mul(31.7));
+    const many = mix(mix(mix(vec3(1.0, 0.12, 0.08), vec3(0.15, 0.95, 0.25), step(0.25, hue)), vec3(0.25, 0.45, 1.0), step(0.5, hue)), vec3(1.0, 0.65, 0.15), step(0.75, hue));
+    const bulbCol = mix(vec3(1.0, 0.75, 0.4), many, step(0.5, fract(seed2.mul(9.7))));
+    const fir = vec3(0.03, 0.1, 0.045).mul(float(1.25).sub(tier.mul(0.7)));
+    shadedRoom.assign(mix(shadedRoom, mix(fir.add(bulbCol.mul(bulb).mul(3.2)), vec3(3.0, 2.2, 1.0), star), shown));
+    litTree.assign(shown.mul(max(star, clamp(bulb, 0, 1).mul(0.9).add(0.1))));
+  });
+
+  // In the nights of Hanukkah, a menorah on the sill of a few rooms' middle window
+  If(cityUniforms.uMenorah.greaterThan(0.5).and(lod.lessThan(0.95)).and(fract(seed1.mul(13.7).add(seed2.mul(5.1))).greaterThan(0.94)), () => {
+    const tz = float(0.12).div(dirZ);
+    const bay = floor(seed3.mul(roomBays)).add(0.5).div(roomBays).sub(0.5).mul(roomW);
+    const m = menorahNodes(originX.add(dirX.mul(tz)).sub(bay).mul(tSign.negate()), originY.add(dirY.mul(tz)).add(halfH).sub(roomH.mul(0.215)), fwNode.x.mul(wW));
+    const body = max(m.body, m.candles).mul(float(1).sub(lod)), fire = max(m.flame, m.halo).mul(float(1).sub(lod));
+    shadedRoom.assign(mix(mix(shadedRoom, mix(vec3(0.5, 0.34, 0.1), vec3(0.75, 0.8, 0.95), m.candles), body), vec3(3.2, 1.9, 0.7), clamp(fire, 0, 1)));
+    litTree.assign(max(litTree, max(fire, body.mul(0.35))));
+  });
+
   // Curtains hung just inside the glass of each window opening (SkyscraperGenerator.js lines 1274-1302)
   // Parallax shift onto the curtain plane behind the glass
   const cUVx = clamp(wUV.x.add(dirX.div(dirZ).mul(0.06)), 0.0, 1.0).toVar();
@@ -418,7 +501,7 @@ const evaluateApartmentInterior = Fn(([uCoord, vCoord, winUV, cellId, winWNode, 
   const finalRoomCol = bestCol.mul(roomWarmth).mul(mix(float(0.85), float(1.35), lit));
 
   const distantLit = distantWindowLight(vec2(gridU, v.div(fH)), fwNode, litProbNode, seedNode, lod);
-  return vec4(finalRoomCol, mix(litRoom, distantLit, lod).mul(bestEmit));
+  return vec4(finalRoomCol, max(mix(litRoom, distantLit, lod), litTree).mul(bestEmit));
 });
 
 // Pixel footprint of the drapes' parallax-shifted coordinate (`cUVx` above). Derivatives need uniform control flow, so
@@ -1132,15 +1215,23 @@ function createCurtainWallMaterial(opts = {}) {
     roughness: 0.12
   });
 
-  // The style's parameters are uniforms (not baked-in constants), so every curtain-wall style compiles to one shader
-  const cGlass = uniform(new THREE.Color(glassTint));
-  const cFrame = uniform(new THREE.Color(frameTint));
-  const uWindowWidth = uniform(windowWidth);
-  const uFloorHeight = uniform(floorHeight);
-  const uLitProbability = uniform(litProbability);
-  const uWarmth = uniform(warmth);
-  const uReflectivity = uniform(reflectivity);
-  const uSeed = uniform(seed);
+  // The style's parameters are the material's own (not baked-in constants), so every curtain-wall style of a shape
+  // shares one node graph and one shader (see _facadeNodes)
+  Object.assign(mat, { facadeGlass: new THREE.Color(glassTint), facadeFrame: new THREE.Color(frameTint), facadeWindowWidth: windowWidth,
+    facadeFloorHeight: floorHeight, facadeLitProbability: litProbability, facadeWarmth: warmth, facadeReflectivity: reflectivity, facadeSeed: seed });
+  const shapeKey = `curtain_${mullionThickness}_${spandrelRatio}_${boxLocal}_${footprintLocal}`;
+  if (facadeNodesFor(shapeKey, mat)) {
+    _curtainWallCache.set(cacheKey, mat);
+    return mat;
+  }
+  const cGlass = materialReference('facadeGlass', 'color');
+  const cFrame = materialReference('facadeFrame', 'color');
+  const uWindowWidth = materialReference('facadeWindowWidth', 'float');
+  const uFloorHeight = materialReference('facadeFloorHeight', 'float');
+  const uLitProbability = materialReference('facadeLitProbability', 'float');
+  const uWarmth = materialReference('facadeWarmth', 'float');
+  const uReflectivity = materialReference('facadeReflectivity', 'float');
+  const uSeed = materialReference('facadeSeed', 'float');
   const cCanyonBounce = color(0xe89c68);
 
   mat.aoNode = canyonSkyAONode();
@@ -1168,6 +1259,7 @@ function createCurtainWallMaterial(opts = {}) {
   if (footprintLocal && TIER.name !== 'phone') {
     mat.maskNode = storefront.open.lessThan(0.5);
     mat.maskShadowNode = bool(true);
+    mat.userData.wholeShadow = true; // (so its shadow can still be cast by plain stand-ins: scene-culling.js)
   }
   const entrance = createBuildingEntrance(facade, cFrame, boxLocal || footprintLocal, true);
   const floorIdx = floor(gridV);
@@ -1281,6 +1373,7 @@ function createCurtainWallMaterial(opts = {}) {
     return mix(mix(emission, storefront.emissive, storefront.mask), entrance.emissive, entrance.mask);
   })();
 
+  keepFacadeNodes(shapeKey, mat);
   _curtainWallCache.set(cacheKey, mat);
   return mat;
 }
@@ -1324,17 +1417,26 @@ function createPreWarBuildingMaterial(opts = {}) {
     roughness: 0.76
   });
 
-  // The style's parameters are uniforms (not baked-in constants), so every masonry style compiles to one shader
-  const cStone = uniform(new THREE.Color(stoneColor));
-  const cTrim = uniform(new THREE.Color(trimColor));
-  const cGlass = uniform(new THREE.Color(windowGlassColor));
-  const cCrown = uniform(new THREE.Color(crownGlowColor));
-  const uWindowWidth = uniform(windowWidth);
-  const uFloorHeight = uniform(floorHeight);
-  const uLitProbability = uniform(litProbability);
-  const uWarmth = uniform(warmth);
-  const uCrownGlowHeight = uniform(crownGlowHeight);
-  const uSeed = uniform(seed);
+  // The style's parameters are the material's own (not baked-in constants), so every masonry style of a shape shares
+  // one node graph and one shader (see _facadeNodes)
+  Object.assign(mat, { facadeStone: new THREE.Color(stoneColor), facadeTrim: new THREE.Color(trimColor), facadeGlass: new THREE.Color(windowGlassColor),
+    facadeCrown: new THREE.Color(crownGlowColor), facadeWindowWidth: windowWidth, facadeFloorHeight: floorHeight, facadeLitProbability: litProbability,
+    facadeWarmth: warmth, facadeCrownGlowHeight: crownGlowHeight, facadeSeed: seed });
+  const shapeKey = `prewar_${windowRatioX}_${windowRatioY}_${lotFronts}_${boxLocal}_${footprintLocal}_${cornerPier}`;
+  if (facadeNodesFor(shapeKey, mat)) {
+    _preWarCache.set(cacheKey, mat);
+    return mat;
+  }
+  const cStone = materialReference('facadeStone', 'color');
+  const cTrim = materialReference('facadeTrim', 'color');
+  const cGlass = materialReference('facadeGlass', 'color');
+  const cCrown = materialReference('facadeCrown', 'color');
+  const uWindowWidth = materialReference('facadeWindowWidth', 'float');
+  const uFloorHeight = materialReference('facadeFloorHeight', 'float');
+  const uLitProbability = materialReference('facadeLitProbability', 'float');
+  const uWarmth = materialReference('facadeWarmth', 'float');
+  const uCrownGlowHeight = materialReference('facadeCrownGlowHeight', 'float');
+  const uSeed = materialReference('facadeSeed', 'float');
   const cSoot = color(0x4a4236);
   const cCanyonBounce = color(0xe89c68);
 
@@ -1370,6 +1472,7 @@ function createPreWarBuildingMaterial(opts = {}) {
   if (footprintLocal && TIER.name !== 'phone') {
     mat.maskNode = storefront.open.lessThan(0.5);
     mat.maskShadowNode = bool(true);
+    mat.userData.wholeShadow = true; // (so its shadow can still be cast by plain stand-ins: scene-culling.js)
   }
   const entrance = createBuildingEntrance(facade, cTrim, boxLocal || footprintLocal);
   // Window AC units (~12% of upper-floor windows), none in the floor the band course covers
@@ -1671,6 +1774,7 @@ function createPreWarBuildingMaterial(opts = {}) {
     return emission.add(crownFlood);
   })();
 
+  keepFacadeNodes(shapeKey, mat);
   _preWarCache.set(cacheKey, mat);
   return mat;
 }
@@ -2283,9 +2387,12 @@ function roadPuddleField(wx, wz) {
  */
 function roadWetMasks(field, drainage = 0.0) {
   const w = cityUniforms.uRoadWetness;
-  const level = mix(float(0.86), float(0.56), clamp(w.sub(0.1).div(0.55), 0.0, 1.0)).add(drainage);
-  const damp = smoothstep(level.sub(0.09), level.sub(0.015), field);
-  const puddle = smoothstep(level, level.add(0.022), field).mul(smoothstep(0.1, 0.22, w));
+  // (Lamp: damp spreads with soft edges until in steady rain the whole road is wet, not a camouflage of dark islands;
+  // standing water stays in the field's few highest spots, pools a stride or two across, never sheets over a lane)
+  const level = mix(float(0.86), float(0.32), clamp(w.sub(0.1).div(0.6), 0.0, 1.0)).add(drainage);
+  const damp = smoothstep(level.sub(0.2), level.add(0.04), field);
+  const pool = mix(float(0.97), float(0.76), clamp(w.sub(0.25).div(0.6), 0.0, 1.0)).add(drainage);
+  const puddle = smoothstep(pool, pool.add(0.035), field).mul(smoothstep(0.1, 0.22, w));
   const film = smoothstep(0.2, 0.8, w);
   return vec3(damp, puddle, film);
 }
@@ -2517,7 +2624,7 @@ function createRoadSurfaceMaterial() {
     const mhRings = sin(mhDist.mul(36.0)).mul(0.15).add(0.85);
 
     // Water filling the pores darkens the surface: damp stains & pools most, the overall wet film a little
-    const wetDarkening = mix(mix(float(1.0), float(0.72), damp), float(0.6), puddle).mul(mix(float(1.0), float(0.8), film));
+    const wetDarkening = mix(mix(float(1.0), float(0.76), damp.mul(float(1.0).sub(film.mul(0.4)))), float(0.62), puddle).mul(mix(float(1.0), float(0.78), film));
     return mix(repaired, cManhole.mul(mhRings), isManhole).mul(wetDarkening);
   })();
 
@@ -2609,10 +2716,6 @@ function createRoadPaintMaterial() {
     vertexColors: true,
     transparent: true,
     depthWrite: false,
-    // Lamp: drawn a little nearer than it is, so it stays on top of a road that follows the ground by other cuts
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
     metalness: 0.0
   });
   // Lamp: no _transparentEffectMRT here: with it the markings never reached the picture at all
@@ -2630,7 +2733,9 @@ function createRoadPaintMaterial() {
     const inFront = step(0.05, min(edge.w, centre.w));
     return clamp(float(0.75).div(max(halfWidthPx, 0.001)), 1.0, 16.0).mul(inFront).max(1.0);
   })();
-  mat.positionNode = positionGeometry.add(sideOffset.mul(widen.sub(1.0)));
+  // Lamp: drawn nearer than it is, the more so the flatter it's seen, so it stays on top of the asphalt and of the
+  // brick and concrete paving pulled over it (ROAD_LAYER_PULL: ground-lifts.js) and doesn't flicker far off
+  mat.positionNode = positionGeometry.add(sideOffset.mul(widen.sub(1.0))).add(pullToCamera(ROAD_LAYER_PULL.paint));
 
   // Exact box filter of the dashes (on for `duty` of each period) over the pixel footprint
   const t = paint.x.div(paint.y);
@@ -4150,6 +4255,8 @@ function createCarFlareMaterial() {
 }
 
 export {
+  _transparentEffectMRT as transparentEffectMRT,
+  menorahNodes,
   cityUniforms,
   treeWind,
   waterDisturb,

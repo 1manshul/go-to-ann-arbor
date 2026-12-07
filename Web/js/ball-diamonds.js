@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import { uv, positionWorld, cameraPosition, fract, abs, min, float, smoothstep, mix, step, vec3 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { asset, log } from '../lamp-game.js';
-import { setOnTerrain, groundHeight } from './terrain.js';
+import { setOnTerrain, groundHeight, drawOver } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
 
 // Lamp: the town's baseball and softball diamonds (data/ball-diamonds.json, Assets/Tools/build-ball-diamonds.py, from
@@ -181,10 +181,8 @@ function createBallDiamonds(group, data) {
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
     g.computeVertexNormals();
-    const mat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.95 });
-    mat.polygonOffset = true;
-    mat.polygonOffsetFactor = -2;
-    mat.polygonOffsetUnits = -4;
+    // over the lawn, the more so the flatter it's seen, so the grass doesn't flicker through the infield far off
+    const mat = drawOver(new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.95 }));
     const field = new THREE.Mesh(g, mat);
     field.name = 'DiamondFields';
     field.receiveShadow = true;

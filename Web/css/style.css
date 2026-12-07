@@ -18,7 +18,7 @@
   --text-3: rgba(246, 245, 242, 0.44);
 
   /* Accents */
-  --taxi: #ffc21a;
+  --taxi: #ffcb05; /* Lamp: Michigan maize (the name kept from New York's taxi yellow, which Ann Arbor isn't) */
   --taxi-ink: #17140a;
   --sign-green: #0b6a46;
   --highway: #c08a3e;
@@ -1017,6 +1017,41 @@ body[data-mode='helicopter'] .gauge-alt {
   overflow: hidden;
 }
 
+/* A car's nitrous: its name and what's left in the bottle, lit while it's open */
+.gauge-nos {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.gauge-nos[hidden] { display: none; }
+.gauge-nos-label {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.1em;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.gauge-nos-label kbd { margin-left: 4px; }
+.gauge-nos-bottle {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+#hud-nos-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--text-3);
+  transform-origin: left center;
+  transition: background 0.2s;
+}
+.gauge-nos.on .gauge-nos-label { color: #9fd4ff; }
+.gauge-nos.on #hud-nos-fill { background: #9fd4ff; }
+
 /* Speed as a share of the mode's top speed */
 #hud-speed-meter {
   position: absolute;
@@ -1706,7 +1741,6 @@ body.split .split-divider {
 .champion-title { font-size: 28px; font-weight: 800; line-height: 1.1; }
 .champion-latin { font-size: 14px; font-style: italic; font-weight: 500; opacity: 0.85; margin-top: 2px; }
 .champion-detail { font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; margin-top: 8px; font-variant-numeric: tabular-nums; }
-.champion-count { font-size: 12px; font-weight: 600; margin-top: 2px; opacity: 0.75; }
 .champion-action { font-size: 12px; font-weight: 600; margin-top: 8px; opacity: 0.6; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .champion-card.flying .champion-kicker { display: none; }
 .location-view { margin-left: 10px; font-weight: 600; letter-spacing: 0.06em; opacity: 0.75; display: inline-flex; align-items: center; gap: 4px; }
@@ -1730,7 +1764,7 @@ body.split .split-divider {
 }
 
 /* Golf (golf-play.js): the hole, the distance, the stroke and the club in plain words over the key hints, with a thin
-   power meter under them while the swing's held */
+   power meter over them while the swing's held */
 .golf-line {
   position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 6; pointer-events: none;
   display: none; flex-direction: column; align-items: center; gap: 8px;
@@ -1739,7 +1773,8 @@ body.split .split-divider {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 6px rgba(0, 0, 0, 0.75), 0 0 18px rgba(0, 0, 0, 0.5);
 }
 .golf-line.show { display: flex; }
-.golf-meter { width: 260px; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.25); overflow: hidden; opacity: 0; transition: opacity 0.15s; }
+/* (over the words, clear of the key hints just under them) */
+.golf-meter { order: -1; width: 260px; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.25); overflow: hidden; opacity: 0; transition: opacity 0.15s; }
 .golf-meter i { display: block; height: 100%; background: #fff; transform-origin: left; transform: scaleX(0); }
 .golf-line.swinging .golf-meter { opacity: 1; }
 body.touch-enabled .golf-line { bottom: 150px; font-size: 15px; }

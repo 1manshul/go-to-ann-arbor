@@ -98,17 +98,18 @@ function digitsTexture() {
 }
 
 // The face: hand and person on the left half, the countdown on the right, each lit through its part of the
-// crosswalk's cycle (a flashing hand blinks once a second, in step with the count)
-function faceMaterial() {
+// crosswalk's cycle (a flashing hand blinks once a second, in step with the count). Instance attribute `psig`: the
+// WALK's start, its end and the countdown's end, in s, and the clock's offset: a junction's into the cycle (`cyclic`),
+// or (Lamp: a pedestrian hybrid beacon's head, midblock-crossings.js) the moment its button was pressed
+function walkFaceMaterial(cyclic = true) {
   const time = uniform(0);
   const symbols = symbolsTexture(), digits = digitsTexture();
   const sig = attribute('psig', 'vec4');
   const { cycle } = SIGNAL_TIMING;
-  const walkLen = sig.y.sub(sig.x), endLen = sig.z.sub(sig.x);
-  const t = mod(time.add(sig.w).sub(sig.x), cycle);
-  const isWalk = float(1).sub(step(walkLen, t));
-  const isFlash = step(walkLen, t).mul(float(1).sub(step(endLen, t)));
-  const handOn = float(1).sub(isWalk).mul(float(1).sub(isFlash.mul(step(0.5, fract(t)))));
+  const t = cyclic ? mod(time.add(sig.w).sub(sig.x), cycle).add(sig.x) : time.sub(sig.w);
+  const isWalk = step(sig.x, t).mul(float(1).sub(step(sig.y, t)));
+  const isFlash = step(sig.y, t).mul(float(1).sub(step(sig.z, t)));
+  const handOn = float(1).sub(isWalk).mul(float(1).sub(isFlash.mul(step(0.5, fract(t.sub(sig.y))))));
   const p = uv();
   const right = step(0.5, p.x);
   // left half: the symbols, overlaid in one place as the town's are
@@ -117,7 +118,7 @@ function faceMaterial() {
   const person = texture(symbols, vec2(u.mul(0.5).add(0.5), p.y));
   const left = hand.rgb.mul(mix(float(0.05), float(2.4), handOn)).add(person.rgb.mul(mix(float(0.03), float(2.2), isWalk)));
   // right half: the seconds left on the flashing hand, the tens only from 10
-  const secs = floor(endLen.sub(t).add(0.999));
+  const secs = floor(sig.z.sub(t).add(0.999));
   const tens = floor(secs.div(10)), ones = secs.sub(tens.mul(10));
   const u2 = p.x.sub(0.5).mul(2);
   const second = step(0.5, u2);
@@ -132,10 +133,47 @@ function faceMaterial() {
   return mat;
 }
 
+const HOUSING = 0xd9a514;
+// Walk heads' housings and faces, hung off a pole at (x, z) toward (fx, fz), each with its `psig` (see above)
+function buildWalkHeadParts(group, heads, faceMat) {
+  const dummy = new THREE.Object3D();
+  const head = [], face = [], psig = [];
+  for (const h of heads) {
+    const g = groundHeight(h.x, h.z);
+    dummy.rotation.set(0, Math.atan2(h.fx, h.fz), 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.position.set(h.x + h.fx * 0.2, g + HEAD_Y, h.z + h.fz * 0.2);
+    dummy.updateMatrix();
+    head.push(dummy.matrix.clone());
+    dummy.position.set(h.x + h.fx * (0.2 + HEAD_D / 2 + 0.004), g + HEAD_Y, h.z + h.fz * (0.2 + HEAD_D / 2 + 0.004));
+    dummy.updateMatrix();
+    face.push(dummy.matrix.clone());
+    psig.push(...h.sig);
+  }
+  const faceGeo = new THREE.PlaneGeometry(HEAD_W - 0.04, HEAD_HT * 0.5);
+  const attr = new THREE.InstancedBufferAttribute(new Float32Array(psig), 4);
+  attr.setUsage(THREE.DynamicDrawUsage);
+  faceGeo.setAttribute('psig', attr);
+  const housing = new THREE.MeshStandardNodeMaterial({ color: HOUSING, roughness: 0.5, metalness: 0.1 });
+  const meshes = {};
+  for (const [name, geo, mat, list, shadow] of [['head', new THREE.BoxGeometry(HEAD_W, HEAD_HT, HEAD_D), housing, head, true], ['face', faceGeo, faceMat, face, false]]) {
+    if (!list.length) continue;
+    const inst = new THREE.InstancedMesh(geo, mat, list.length);
+    list.forEach((m, i) => inst.setMatrixAt(i, m));
+    inst.instanceMatrix.needsUpdate = true;
+    inst.castShadow = shadow;
+    inst.userData.cullDistance = name === 'face' ? 400 : 250;
+    inst.name = 'WalkHeads_' + name;
+    group.add(inst);
+    meshes[name] = inst;
+  }
+  return { material: faceMat, attr, meshes };
+}
+
 function buildPedSignals(group, network) {
   const routes = createPedestrianRoutes(network, blockAt);
-  const lists = { pole: [], head: [], face: [], button: [], plate: [] };
-  const psig = [];
+  const lists = { pole: [], button: [], plate: [] };
+  const heads = [];
   const dummy = new THREE.Object3D();
   const put = (name) => { dummy.updateMatrix(); lists[name].push(dummy.matrix.clone()); };
   const obstacles = [];
@@ -173,37 +211,32 @@ function buildPedSignals(group, network) {
         dummy.position.set(x, g + POLE_H / 2, z);
         dummy.scale.set(0.065, POLE_H, 0.065);
         put('pole');
-        obstacles.push({ x, z, r: 0.1, kind: 'sign', height: POLE_H, parts: [] });
+        // (a steel post: it goes over to a car at about 20 mph, as a streetlight does, its head, button and sign with
+        // it: knockdowns.js, its pieces named here and found below)
+        const parts = ['pole', lists.pole.length - 1, 'head', heads.length, 'face', heads.length];
+        obstacles.push({ x, z, r: 0.1, kind: 'lamp', height: POLE_H, parts });
         // the head, facing across to the far curb
-        const yaw = Math.atan2(fx, fz);
-        dummy.rotation.set(0, yaw, 0);
-        dummy.position.set(x + fx * 0.2, g + HEAD_Y, z + fz * 0.2);
-        dummy.scale.set(1, 1, 1);
-        put('head');
-        dummy.position.set(x + fx * (0.2 + HEAD_D / 2 + 0.004), g + HEAD_Y, z + fz * (0.2 + HEAD_D / 2 + 0.004));
-        put('face');
-        psig.push(start, walkEnd, end, n.offset || 0);
+        heads.push({ x, z, fx, fz, sig: [start, walkEnd, end, n.offset || 0] });
         // the push button, toward the curb, with its sign over it
+        dummy.rotation.set(0, Math.atan2(fx, fz), 0);
+        dummy.scale.set(1, 1, 1);
         dummy.position.set(x + fx * 0.08, g + 1.05, z + fz * 0.08);
         put('button');
         dummy.position.set(x + fx * 0.075, g + 1.4, z + fz * 0.075);
         put('plate');
+        parts.push('button', lists.button.length - 1, 'plate', lists.plate.length - 1);
       }
     }
   }
-  const housing = new THREE.MeshStandardNodeMaterial({ color: 0xd9a514, roughness: 0.5, metalness: 0.1 });
+  const housing = new THREE.MeshStandardNodeMaterial({ color: HOUSING, roughness: 0.5, metalness: 0.1 });
   const metal = new THREE.MeshStandardNodeMaterial({ color: 0x8c9196, roughness: 0.5, metalness: 0.7 });
   const plateMat = new THREE.MeshStandardNodeMaterial({ color: 0xf2f2ee, roughness: 0.6 });
-  const faceMat = faceMaterial();
-  const faceGeo = new THREE.PlaneGeometry(HEAD_W - 0.04, HEAD_HT * 0.5);
-  faceGeo.setAttribute('psig', new THREE.InstancedBufferAttribute(new Float32Array(psig), 4));
   const kinds = {
     pole: [new THREE.CylinderGeometry(1, 1, 1, 8), metal, true],
-    head: [new THREE.BoxGeometry(HEAD_W, HEAD_HT, HEAD_D), housing, true],
-    face: [faceGeo, faceMat, false],
     button: [new THREE.BoxGeometry(0.11, 0.17, 0.09), housing, false],
     plate: [new THREE.PlaneGeometry(0.23, 0.3), plateMat, false]
   };
+  const meshOf = {};
   for (const [name, matrices] of Object.entries(lists)) {
     if (!matrices.length) continue;
     const [geo, mat, shadow] = kinds[name];
@@ -211,13 +244,22 @@ function buildPedSignals(group, network) {
     matrices.forEach((m, i) => inst.setMatrixAt(i, m));
     inst.instanceMatrix.needsUpdate = true;
     inst.castShadow = shadow;
-    inst.userData.cullDistance = name === 'face' ? 400 : 250;
+    inst.userData.cullDistance = 250;
     inst.name = 'PedSignals_' + name;
     group.add(inst);
+    meshOf[name] = inst;
+  }
+  const { material, meshes } = buildWalkHeadParts(group, heads, walkFaceMaterial(true));
+  Object.assign(meshOf, meshes);
+  for (const o of obstacles) {
+    const parts = [];
+    for (let k = 0; k < o.parts.length; k += 2) if (meshOf[o.parts[k]]) parts.push(meshOf[o.parts[k]], o.parts[k + 1]);
+    o.parts = parts;
   }
   group.userData.terrain = 'set';
-  log(`[ped signals] ${lists.face.length} walk heads at ${junctions} signalised junctions' crosswalks`);
-  return { update: (time) => { faceMat.userData.time.value = time; }, obstacles };
+  log(`[ped signals] ${heads.length} walk heads at ${junctions} signalised junctions' crosswalks`);
+  return { update: (time) => { material.userData.time.value = time; }, obstacles };
 }
 
-export { buildPedSignals };
+export { buildPedSignals, walkFaceMaterial, buildWalkHeadParts };
+

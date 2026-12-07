@@ -5,6 +5,7 @@ import { asset, log } from '../lamp-game.js';
 import { groundHeight, GROUND_ORDER } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
 import { splitByCell } from './merge-static.js';
+import { TIER } from './device-tier.js';
 
 // Lamp: Ann Arbor's outdoor swimming pools where OpenStreetMap has them (data/pools.json, Assets/Tools/build-pools.py):
 // backyard and apartment pools, and the parks' and clubs' big ones with dark lane lines on their floors. Each is clear
@@ -374,7 +375,8 @@ function createPools(group, data) {
     // the basin's floor: a half-metre grid in the pool's frame, sloping from the shallow end to the deep, a little past the
     // walls all round (that part is under the ground)
     const grown = offset(pts, 0.9);
-    const FS = 0.5; // the floor's grid, fine enough for the curve up the walls
+    // the floor's grid, fine enough for the curve up the walls (a metre on a phone, short of memory: a quarter the vertices)
+    const FS = TIER.name === 'phone' ? 1 : 0.5;
     const nt = Math.ceil((len + 2) / FS), nw = Math.ceil((w1 - w0 + 2) / FS), fb = floor.pos.length / 3;
     const fid = new Map();
     const fv = (i, j) => {

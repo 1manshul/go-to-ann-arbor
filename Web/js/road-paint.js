@@ -3,7 +3,8 @@ import { CROSSWALK } from './road-network.js';
 import { GEO } from './city-geodata.js';
 import { createRoadPaintMaterial } from './tsl-materials.js';
 import { curbStalls } from './curb-parking.js';
-import { bridgeDecks, groundHeight } from './terrain.js';
+import { bridgeDecks, groundHeight, drawOver } from './terrain.js';
+import { TIER, phoneCanvas } from './device-tier.js';
 
 // Road markings generated from the drivable road network (js/road-network.js), so the paint matches where traffic
 // actually drives and stops: dashed lane lines, double yellow centre lines on two-way roads (Lamp: not on residential
@@ -18,9 +19,10 @@ import { bridgeDecks, groundHeight } from './terrain.js';
 const WHITE = new THREE.Color(0xe6e2d6);
 const YELLOW = new THREE.Color(0xe8ad22);
 const GREEN = new THREE.Color(0x2f9e57); // Lamp: the bike lanes' green at conflict zones
-const STEP = 6; // Lamp: metres between a strip's vertices along it, so it follows the ground
+// Lamp: metres between a strip's vertices along it, so it follows the ground (further apart on a phone, short of memory)
+const STEP = TIER.name === 'phone' ? 10 : 6;
 const HEIGHT = LIFT.paint; // above the asphalt (ground-lifts.js)
-import { LIFT } from './ground-lifts.js';
+import { LIFT, ROAD_LAYER_PULL } from './ground-lifts.js';
 import { TURN_LANES } from './turn-lanes-data.js';
 const PAINT_CELL_SIZE = 900;
 const PAINT_CULL_DISTANCE = 1150;
@@ -223,7 +225,7 @@ function laneMarkCanvas() {
   return c;
 }
 function laneWords(spots) {
-  const tex = new THREE.CanvasTexture(laneMarkCanvas());
+  const tex = new THREE.CanvasTexture(phoneCanvas(laneMarkCanvas())); // (half its size on a phone)
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
   const NU = 8, NV = 4;
@@ -251,7 +253,8 @@ function laneWords(spots) {
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geo.setIndex(idx);
   geo.computeVertexNormals();
-  const mat = new THREE.MeshStandardNodeMaterial({ map: tex, alphaTest: 0.5, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, side: THREE.DoubleSide });
+  // (over the asphalt and any paving on it, as the lines are: ROAD_LAYER_PULL)
+  const mat = drawOver(new THREE.MeshStandardNodeMaterial({ map: tex, alphaTest: 0.5, roughness: 0.7, side: THREE.DoubleSide }), ROAD_LAYER_PULL.paint);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'RoadLaneMarks';
   mesh.receiveShadow = true;

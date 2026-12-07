@@ -257,6 +257,9 @@ function createOutdoors({ scene, lightingSystem, audioSystem, controllerManager,
     if (controllerManager) {
       const k = real && real.live ? Math.min(0.25, speed * 0.02) / Math.max(speed, 0.001) : 0;
       controllerManager.windDrift = { x: wx * k, z: wz * k };
+      // and a golf ball's (golf-play.js): the wind up where it flies, a little under the airport's 10 m mast; a light
+      // breeze when the weather's a preset
+      controllerManager.golfWind = real && real.live ? { x: wx * 0.85, z: wz * 0.85 } : { x: 0.86 * 2, z: 0.51 * 2 };
     }
     const kind = real?.kind;
     const rain = (kind === 'rain' || kind === 'storm') ? clamp(real.amount) : 0;

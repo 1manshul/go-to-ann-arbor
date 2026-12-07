@@ -166,11 +166,11 @@ const BODY_SPECS = {
   }
 };
 BODY_SPECS.taxi = Object.assign({}, BODY_SPECS.sedan, { name: 'taxi', sign: true });
-// Lamp: the player's car, a Subaru Forester: a tall, boxy greenhouse on a flat, low belt line (big windows with a rear
+// Lamp: the player's car, a compact wagon-SUV: a tall, boxy greenhouse on a flat, low belt line (big windows with a rear
 // quarter window behind the C-pillar), a high flat roof, an upright windshield and a near-vertical tailgate, a tall
-// blunt nose and more ground clearance than the traffic SUV (which reads as a lower, wagon-like Outback)
-BODY_SPECS.forester = Object.assign({}, BODY_SPECS.suv, {
-  name: 'forester',
+// blunt nose and more ground clearance than the traffic SUV (which reads as a lower, longer wagon)
+BODY_SPECS.wagon = Object.assign({}, BODY_SPECS.suv, {
+  name: 'wagon',
   zFront: 2.3,
   zRear: -2.33,
   wheelRadius: 0.375,
@@ -265,7 +265,7 @@ BODY_SPECS.pickup = {
   rearWiper: false,
   bedCover: true
 };
-// High-roof delivery van (~Mercedes Sprinter / Ford Transit 148"): short sloped nose, a tall wide windshield, glass
+// High-roof delivery van (a full-size high-roof van): short sloped nose, a tall wide windshield, glass
 // only in the cab doors, flat cargo sides & a flat rear (spec.cargo, see buildCargoCabin). spec.cabin describes the cab
 // alone, its roof ending at the B-pillar, so the material's windshield & door glass outlines land on the cab.
 BODY_SPECS.van = {
@@ -333,7 +333,7 @@ BODY_SPECS.van = {
   barnDoors: [0.8, 2.34],
   slidingDoor: [0.33, -0.97, 2.28]
 };
-// Minivan (~Toyota Sienna / Honda Odyssey): low sloping nose, very fast windshield, long roof, sliding side doors,
+// Minivan: low sloping nose, very fast windshield, long roof, sliding side doors,
 // long rear quarter glass & a steep hatch.
 BODY_SPECS.minivan = {
   name: 'minivan',
@@ -386,7 +386,7 @@ BODY_SPECS.minivan = {
   rearWiper: true
 };
 
-// A low two-door sports coupe (~Mustang / Camaro / 911 proportions): long hood, cabin set well back under a fast
+// A low two-door sports coupe: long hood, cabin set well back under a fast
 // windshield and a short fastback roof, wide flared rear haunches, slim lamps and little ground clearance
 BODY_SPECS.sports = {
   name: 'sports',
@@ -439,10 +439,272 @@ BODY_SPECS.sports = {
   rearWiper: false
 };
 
+// Lamp: three rare ones, a type each, no one model: a late-'60s muscle coupe (a long flat hood over a full-width grille
+// and round lamps, a short notchback roof set well back, a short deck and chrome bumpers), a mid-engine supercar (very
+// low and wide, the cabin pushed forward under a steep screen, a long sloping engine cover to a cut-off tail) and a
+// small two-seat roadster (short, round-shouldered, its soft top up: painted black over the paint, as a two-tone roof)
+BODY_SPECS.muscle = {
+  name: 'muscle',
+  zFront: 2.45,
+  zRear: -2.38,
+  wheelRadius: 0.36,
+  wheelZ: 1.42,
+  wheelX: 0.82,
+  archGap: 0.04,
+  archFlare: 0.035,
+  tuck: 0.05,
+  halfWidth: [[2.45, 0.9], [1.42, 0.93], [0, 0.93], [-1.42, 0.945], [-2.38, 0.92]],
+  sill: [[2.45, 0.24], [1.2, 0.22], [-1.2, 0.22], [-2.38, 0.26]],
+  shoulder: [[2.45, 0.66], [1.8, 0.7], [1.42, 0.71], [0, 0.71], [-1.42, 0.74], [-2.38, 0.74]],
+  edge: [[2.36, 0.84], [1.8, 0.86], [1.0, 0.87], [0.4, 0.88], [-0.6, 0.9], [-1.4, 0.92], [-1.9, 0.92], [-2.3, 0.9]],
+  crown: [[2.36, 0.02], [0.6, 0.02], [0.4, 0.004], [-1.5, 0.004], [-1.8, 0.008], [-2.38, 0.006]],
+  tumble: [[2.45, 0.06], [0.9, 0.06], [-1.6, 0.06], [-2.38, 0.06]],
+  nose: { halfWidth: [0.14, 0.86, 5], edge: [0.06, 0.8, 4], crown: [0.06, 0.01, 2], sill: [0.1, 0.27, 2], shoulder: [0.1, 0.66, 4] },
+  tail: { halfWidth: [0.14, 0.88, 5], edge: [0.06, 0.88, 4], crown: [0.06, 0.004, 2], sill: [0.1, 0.3, 2], shoulder: [0.1, 0.72, 4] },
+  noseRake: { length: 0.2, y: [[0.24, 0.02], [0.4, 0], [0.6, 0], [0.75, 0.01], [0.84, 0.02]], plan: 0.02 },
+  tailRake: { length: 0.2, y: [[0.26, 0.02], [0.4, 0], [0.6, 0], [0.8, 0.01], [0.9, 0.02]], plan: 0.02 },
+  cabin: {
+    cowl: 0.3,
+    roofFront: -0.32,
+    roofRear: -1.15,
+    deck: -1.62,
+    roofY: [[-0.32, 1.3], [-0.75, 1.32], [-1.15, 1.3]],
+    rail: [0.64, 0.62],
+    inset: 0.04,
+    bulge: 0.01,
+    roofEdge: 0.04,
+    roofCrown: 0.025,
+    roofRound: 5,
+    pillars: [],
+    glassEnd: -1.42
+  },
+  doors: [0.42, -0.98],
+  handles: [-0.78],
+  headlight: [0.66, 0.66, 0.1, 0.07],
+  taillight: [0.56, 0.72, 0.3, 0.045],
+  grille: [0.64, 0.56, 0.08],
+  intake: [0.36, 0.3, 0.035],
+  plates: [0.42, 0.56],
+  bumperLine: [0.74, 0.6],
+  bumpers: [[0.42, 0.045], [0.46, 0.045]],
+  chrome: true,
+  cladding: 0,
+  sign: false,
+  rails: false,
+  rearWiper: false
+};
+
+BODY_SPECS.supercar = {
+  name: 'supercar',
+  zFront: 2.25,
+  zRear: -2.3,
+  wheelRadius: 0.35,
+  wheelZ: 1.33,
+  wheelX: 0.88,
+  archGap: 0.025,
+  archFlare: 0.07,
+  tuck: 0.05,
+  halfWidth: [[2.25, 0.92], [1.33, 0.98], [0.2, 0.96], [-1.33, 1.02], [-2.3, 0.96]],
+  sill: [[2.25, 0.14], [1.2, 0.13], [-1.2, 0.14], [-2.3, 0.2]],
+  shoulder: [[2.25, 0.4], [1.6, 0.5], [1.33, 0.53], [0, 0.55], [-1.33, 0.64], [-2.3, 0.62]],
+  edge: [[2.12, 0.46], [1.6, 0.56], [1.0, 0.64], [0.6, 0.68], [-0.8, 0.84], [-1.4, 0.9], [-1.9, 0.88], [-2.2, 0.84]],
+  crown: [[2.12, 0.03], [1.0, 0.03], [0.75, 0.004], [-1.8, 0.004], [-2.3, 0.004]],
+  tumble: [[2.25, 0.16], [0.9, 0.14], [-1.6, 0.13], [-2.3, 0.12]],
+  nose: { halfWidth: [0.36, 0.62, 2.4], edge: [0.18, 0.4, 2.4], crown: [0.18, 0.008, 2], sill: [0.18, 0.18, 2], shoulder: [0.24, 0.36, 2.4] },
+  tail: { halfWidth: [0.16, 0.9, 4], edge: [0.06, 0.82, 4], crown: [0.06, 0.004, 2], sill: [0.12, 0.26, 2], shoulder: [0.1, 0.6, 4] },
+  noseRake: { length: 0.5, y: [[0.16, 0.05], [0.24, 0], [0.36, 0], [0.44, 0.03], [0.5, 0.08]], plan: 0.1 },
+  tailRake: { length: 0.25, y: [[0.24, 0.02], [0.36, 0], [0.5, 0], [0.62, 0.01], [0.78, 0.02]], plan: 0.03 },
+  cabin: {
+    cowl: 0.75,
+    roofFront: 0.05,
+    roofRear: -0.65,
+    deck: -1.95,
+    roofY: [[0.05, 1.1], [-0.3, 1.13], [-0.65, 1.1]],
+    rail: [0.56, 0.5],
+    inset: 0.04,
+    bulge: 0.02,
+    roofEdge: 0.04,
+    roofCrown: 0.03,
+    roofRound: 4,
+    pillars: [],
+    glassEnd: -0.95
+  },
+  doors: [0.75, -0.75],
+  handles: [-0.6],
+  headlight: [0.64, 0.46, 0.2, 0.025],
+  taillight: [0.58, 0.68, 0.34, 0.025],
+  grille: [0.4, 0.05, 0.01],
+  intake: [0.26, 0.7, 0.08],
+  plates: [0.3, 0.5],
+  bumperLine: [0.5, 0.52],
+  bumpers: [[0.28, 0.02], [0.36, 0.02]],
+  chrome: false,
+  cladding: 0,
+  sign: false,
+  rails: false,
+  rearWiper: false
+};
+
+BODY_SPECS.roadster = {
+  name: 'roadster',
+  zFront: 1.98,
+  zRear: -2.0,
+  wheelRadius: 0.32,
+  wheelZ: 1.18,
+  wheelX: 0.76,
+  archGap: 0.03,
+  archFlare: 0.04,
+  tuck: 0.06,
+  halfWidth: [[1.98, 0.82], [1.18, 0.86], [0, 0.85], [-1.18, 0.87], [-2.0, 0.83]],
+  sill: [[1.98, 0.2], [1.0, 0.19], [-1.0, 0.19], [-2.0, 0.22]],
+  shoulder: [[1.98, 0.5], [1.5, 0.6], [1.18, 0.63], [0, 0.62], [-1.18, 0.66], [-2.0, 0.64]],
+  edge: [[1.86, 0.6], [1.4, 0.7], [0.8, 0.76], [0.2, 0.78], [-0.6, 0.8], [-1.3, 0.82], [-1.7, 0.81], [-1.92, 0.78]],
+  crown: [[1.86, 0.03], [0.6, 0.03], [0.35, 0.004], [-1.3, 0.004], [-1.6, 0.012], [-2.0, 0.01]],
+  tumble: [[1.98, 0.1], [0.9, 0.09], [-1.2, 0.09], [-2.0, 0.1]],
+  nose: { halfWidth: [0.34, 0.6, 2.4], edge: [0.16, 0.56, 2.4], crown: [0.16, 0.01, 2], sill: [0.16, 0.24, 2], shoulder: [0.24, 0.48, 2.4] },
+  tail: { halfWidth: [0.3, 0.68, 2.6], edge: [0.12, 0.76, 2.8], crown: [0.12, 0.006, 2], sill: [0.16, 0.28, 2], shoulder: [0.22, 0.6, 2.6] },
+  noseRake: { length: 0.45, y: [[0.2, 0.045], [0.3, 0], [0.42, 0], [0.52, 0.03], [0.6, 0.1]], plan: 0.09 },
+  tailRake: { length: 0.36, y: [[0.24, 0.06], [0.36, 0], [0.48, 0], [0.56, 0.012], [0.68, 0.02]], plan: 0.06 },
+  cabin: {
+    cowl: 0.25,
+    roofFront: -0.3,
+    roofRear: -0.82,
+    deck: -1.3,
+    roofY: [[-0.3, 1.18], [-0.56, 1.2], [-0.82, 1.17]],
+    rail: [0.58, 0.55],
+    inset: 0.04,
+    bulge: 0.012,
+    roofEdge: 0.05,
+    roofCrown: 0.04,
+    roofRound: 4,
+    pillars: [],
+    glassEnd: -1.05
+  },
+  doors: [0.3, -0.85],
+  handles: [-0.7],
+  headlight: [0.56, 0.58, 0.16, 0.04],
+  taillight: [0.56, 0.68, 0.2, 0.04],
+  grille: [0.42, 0.22, 0.04],
+  intake: [0.3, 0.4, 0.05],
+  plates: [0.38, 0.5],
+  bumperLine: [0.58, 0.5],
+  bumpers: [[0.34, 0.03], [0.38, 0.03]],
+  chrome: false,
+  cladding: 0,
+  sign: false,
+  rails: false,
+  rearWiper: false
+};
+
+// Two more quick ones, a type each, no one model: a hot hatch (short and upright, four doors, a tall glassy cabin and
+// a near-upright hatch over a short tail, slim lamps either side of a narrow grille over a big lower intake) and a grand tourer (rare: a very long hood, the
+// cabin set well back, round lamps either side of a big grille, a notchback roof over a short boot and chrome bumpers)
+BODY_SPECS.coupe = {
+  name: 'coupe',
+  zFront: 2.2,
+  zRear: -2.04,
+  wheelRadius: 0.35,
+  wheelZ: 1.32,
+  wheelX: 0.8,
+  archGap: 0.035,
+  archFlare: 0.03,
+  tuck: 0.06,
+  halfWidth: [[2.2, 0.87], [1.32, 0.9], [0, 0.9], [-1.32, 0.905], [-2.04, 0.88]],
+  sill: [[2.2, 0.26], [1.1, 0.25], [-1.1, 0.25], [-2.04, 0.3]],
+  shoulder: [[2.2, 0.7], [1.7, 0.78], [1.32, 0.8], [0, 0.83], [-1.32, 0.87], [-2.04, 0.86]],
+  edge: [[2.08, 0.82], [1.6, 0.89], [0.9, 0.93], [0.4, 0.95], [-0.6, 0.99], [-1.4, 1.02], [-1.8, 1.03], [-1.98, 1.02]],
+  crown: [[2.08, 0.035], [0.7, 0.03], [0.5, 0.004], [-2.04, 0.004]],
+  tumble: [[2.2, 0.11], [0.9, 0.1], [-1.5, 0.11], [-2.04, 0.12]],
+  nose: { halfWidth: [0.3, 0.7, 2.8], edge: [0.12, 0.76, 2.6], crown: [0.12, 0.012, 2], sill: [0.16, 0.3, 2], shoulder: [0.2, 0.62, 2.6] },
+  tail: { halfWidth: [0.2, 0.82, 3.4], edge: [0.04, 0.98, 3.2], crown: [0.04, 0.004, 2], sill: [0.14, 0.34, 2], shoulder: [0.14, 0.8, 3] },
+  noseRake: { length: 0.5, y: [[0.26, 0.06], [0.38, 0], [0.56, 0], [0.68, 0.03], [0.78, 0.09]], plan: 0.075 },
+  tailRake: { length: 0.22, y: [[0.3, 0.04], [0.42, 0], [0.62, 0], [0.74, 0.01], [0.9, 0.015]], plan: 0.03 },
+  cabin: {
+    cowl: 0.64,
+    roofFront: -0.02,
+    roofRear: -1.6,
+    deck: -1.96,
+    roofY: [[-0.02, 1.41], [-0.8, 1.43], [-1.6, 1.37]],
+    rail: [0.64, 0.6],
+    inset: 0.03,
+    bulge: 0.012,
+    roofEdge: 0.05,
+    roofCrown: 0.03,
+    roofRound: 4,
+    pillars: [-0.5],
+    glassEnd: -1.36
+  },
+  doors: [0.62, -0.48, -1.2],
+  handles: [-0.32, -1.04],
+  headlight: [0.62, 0.74, 0.2, 0.042],
+  taillight: [0.6, 0.86, 0.22, 0.05],
+  grille: [0.72, 0.42, 0.03],
+  intake: [0.4, 0.6, 0.085],
+  plates: [0.42, 0.66],
+  bumperLine: [0.78, 0.6],
+  bumpers: [[0.4, 0.03], [0.44, 0.03]],
+  chrome: false,
+  cladding: 0,
+  sign: false,
+  rails: false,
+  rearWiper: true
+};
+
+BODY_SPECS.gt = {
+  name: 'gt',
+  zFront: 2.55,
+  zRear: -2.38,
+  wheelRadius: 0.36,
+  wheelZ: 1.5,
+  wheelX: 0.85,
+  archGap: 0.035,
+  archFlare: 0.03,
+  tuck: 0.05,
+  halfWidth: [[2.55, 0.9], [1.5, 0.94], [0, 0.94], [-1.5, 0.96], [-2.38, 0.92]],
+  sill: [[2.55, 0.22], [1.2, 0.21], [-1.2, 0.21], [-2.38, 0.25]],
+  shoulder: [[2.55, 0.62], [1.9, 0.68], [1.5, 0.7], [0, 0.71], [-1.5, 0.74], [-2.38, 0.73]],
+  edge: [[2.46, 0.76], [1.8, 0.8], [1.0, 0.83], [0.3, 0.85], [-0.6, 0.87], [-1.4, 0.9], [-1.9, 0.9], [-2.3, 0.88]],
+  crown: [[2.46, 0.025], [0.4, 0.025], [0.2, 0.004], [-1.5, 0.004], [-1.75, 0.008], [-2.38, 0.006]],
+  tumble: [[2.55, 0.1], [0.9, 0.09], [-1.6, 0.09], [-2.38, 0.1]],
+  nose: { halfWidth: [0.2, 0.8, 3.6], edge: [0.1, 0.74, 3.4], crown: [0.1, 0.01, 2], sill: [0.12, 0.26, 2], shoulder: [0.14, 0.6, 3.4] },
+  tail: { halfWidth: [0.18, 0.84, 3.6], edge: [0.08, 0.86, 3.4], crown: [0.08, 0.005, 2], sill: [0.12, 0.28, 2], shoulder: [0.14, 0.7, 3.4] },
+  noseRake: { length: 0.3, y: [[0.22, 0.03], [0.32, 0], [0.52, 0], [0.64, 0.015], [0.74, 0.04]], plan: 0.04 },
+  tailRake: { length: 0.24, y: [[0.25, 0.02], [0.38, 0], [0.56, 0], [0.7, 0.01], [0.84, 0.02]], plan: 0.03 },
+  cabin: {
+    cowl: 0.2,
+    roofFront: -0.42,
+    roofRear: -1.22,
+    deck: -1.72,
+    roofY: [[-0.42, 1.31], [-0.8, 1.34], [-1.22, 1.31]],
+    rail: [0.64, 0.6],
+    inset: 0.04,
+    bulge: 0.012,
+    roofEdge: 0.04,
+    roofCrown: 0.025,
+    roofRound: 5,
+    pillars: [],
+    glassEnd: -1.5
+  },
+  doors: [0.15, -1.1],
+  handles: [-0.92],
+  headlight: [0.68, 0.64, 0.12, 0.065],
+  taillight: [0.6, 0.76, 0.22, 0.05],
+  grille: [0.6, 0.48, 0.07],
+  intake: [0.3, 0.3, 0.035],
+  plates: [0.4, 0.55],
+  bumperLine: [0.68, 0.56],
+  bumpers: [[0.4, 0.04], [0.44, 0.04]],
+  chrome: true,
+  cladding: 0,
+  sign: false,
+  rails: false,
+  rearWiper: false
+};
+
 // Lamp: the electric cars Ann Arbor drives. No grilles (only a slim lower intake), slim LED lamps.
-// A Tesla Model 3 / Model Y: the sedan's size under a smooth nose and one long sweep of roof down to a short deck
-BODY_SPECS.tesla = Object.assign({}, BODY_SPECS.sedan, {
-  name: 'tesla',
+// An electric sedan: the sedan's size under a smooth nose and one long sweep of roof down to a short deck
+BODY_SPECS.evsedan = Object.assign({}, BODY_SPECS.sedan, {
+  name: 'evsedan',
   sill: [[2.22, 0.24], [1.2, 0.235], [-1.2, 0.235], [-2.28, 0.28]],
   shoulder: [[2.22, 0.62], [1.75, 0.72], [1.4, 0.75], [0, 0.78], [-1.4, 0.8], [-2.28, 0.78]],
   edge: [[2.08, 0.74], [1.55, 0.82], [0.82, 0.92], [0.3, 0.95], [-0.4, 0.975], [-1.2, 0.995], [-1.7, 0.995], [-2.0, 0.975], [-2.18, 0.95]],
@@ -462,10 +724,10 @@ BODY_SPECS.tesla = Object.assign({}, BODY_SPECS.sedan, {
   intake: [0.36, 0.5, 0.045],
   chrome: false
 });
-// A Hyundai Ioniq 5: a boxy hatchback the size of a crossover, its wheels pushed out to the corners, square pixel lamps
+// An electric hatchback: a boxy one the size of a crossover, its wheels pushed out to the corners, square pixel lamps
 // and a near-upright tailgate
-BODY_SPECS.ioniq = Object.assign({}, BODY_SPECS.suv, {
-  name: 'ioniq',
+BODY_SPECS.evhatch = Object.assign({}, BODY_SPECS.suv, {
+  name: 'evhatch',
   wheelRadius: 0.37,
   wheelZ: 1.5,
   archFlare: 0.02,
@@ -485,10 +747,10 @@ BODY_SPECS.ioniq = Object.assign({}, BODY_SPECS.suv, {
   rails: false,
   cladding: 0.4
 });
-// A Tesla Cybertruck: a flat-sided stainless wedge, one straight roof line from the peak over the cab down to the tail,
+// A wedge truck: a flat-sided stainless wedge, one straight roof line from the peak over the cab down to the tail,
 // a light bar across the whole nose and another across the tail
-BODY_SPECS.cybertruck = Object.assign({}, BODY_SPECS.pickup, {
-  name: 'cybertruck',
+BODY_SPECS.wedgetruck = Object.assign({}, BODY_SPECS.pickup, {
+  name: 'wedgetruck',
   wheelRadius: 0.43,
   upperRound: 9,
   lowerRound: 6,
@@ -529,15 +791,15 @@ BODY_SPECS.cybertruck = Object.assign({}, BODY_SPECS.pickup, {
   noRearGlass: true // the vault's cover runs from the cab's peak to the tailgate: no window there
 });
 
-// Rivian's R1S (a three-row SUV) and R1T (a pickup): rounded, upright shapes with no grille, an upright oval "stadium"
+// The electric adventure SUV (three rows) and pickup: rounded, upright shapes with no grille, an upright oval "stadium"
 // lamp at each front corner and a light bar running the whole width of the tail
-const RIVIAN = {
+const EV_ADVENTURE = {
   headlight: [0.74, 0.86, 0.075, 0.1],
   grille: [0.8, 0.001, 0.001],
   chrome: false
 };
-BODY_SPECS.r1s = Object.assign({}, BODY_SPECS.suv, RIVIAN, {
-  name: 'r1s',
+BODY_SPECS.evsuv = Object.assign({}, BODY_SPECS.suv, EV_ADVENTURE, {
+  name: 'evsuv',
   wheelRadius: 0.4,
   wheelZ: 1.5,
   nose: { halfWidth: [0.3, 0.76, 2.6], edge: [0.14, 1.0, 2.4], crown: [0.14, 0.014, 2], sill: [0.16, 0.5, 2], shoulder: [0.2, 0.8, 2.4] },
@@ -553,8 +815,8 @@ BODY_SPECS.r1s = Object.assign({}, BODY_SPECS.suv, RIVIAN, {
   rails: true,
   cladding: 0.5
 });
-BODY_SPECS.r1t = Object.assign({}, BODY_SPECS.pickup, RIVIAN, {
-  name: 'r1t',
+BODY_SPECS.evpickup = Object.assign({}, BODY_SPECS.pickup, EV_ADVENTURE, {
+  name: 'evpickup',
   zFront: 2.6,
   zRear: -2.84,
   wheelRadius: 0.41,
@@ -1426,8 +1688,8 @@ function carStyleCode({ livery = 0, metallic = 0, trim = 0, wheel = 0, plate = 0
 // The same style on another of the plates
 const withPlate = (style, n) => (style & 255) + ((Math.floor(n) & 15) << 8);
 
-// Lamp: what Ann Arbor drives, by body kind (the sedan stands in for Priuses, Civics, Camrys and the odd Tesla, the
-// SUV for Subaru Outbacks and Foresters, RAV4s and CR-Vs): muted colours, plenty of silver, white, grey, dark blue and
+// Lamp: what Ann Arbor drives, by body kind (the sedan stands in for the town's hybrids and compact sedans, the
+// SUV for its wagons and small crossovers): muted colours, plenty of silver, white, grey, dark blue and
 // green, a few reds; U-M's blue on some of the vans and pickups (the university's maintenance fleet). [hex, metallic]
 const ANN_ARBOR_PAINT = {
   sedan: [[0xc8ced5, 1], [0xeef0f2, 0], [0x8e949b, 1], [0x4d535a, 1], [0x1f2a3c, 1], [0xbfc5cc, 1], [0x2c3a33, 1],
@@ -1439,29 +1701,46 @@ const ANN_ARBOR_PAINT = {
     [0x34433a, 1]],
   van: [[0xf3f4f5, 0], [0xf3f4f5, 0], [0x00274c, 0], [0xbcc2c8, 1], [0xf0f1f2, 0], [0x00274c, 0], [0x8e959c, 0]],
   taxi: [[0xc8ced5, 1]],
-  // the electric cars: Tesla's white, black, grey, deep blue and red; the Ioniq's matte greys, white, green and blue;
-  // the Cybertruck in its bare stainless, now and then wrapped in black
-  tesla: [[0xf2f3f4, 0], [0x15171a, 1], [0x5c6066, 1], [0x1f3a6b, 1], [0x9a1b22, 1], [0xbcc1c6, 1], [0xf2f3f4, 0]],
-  ioniq: [[0x8d9196, 0], [0xe9eaeb, 0], [0x3c4a3f, 1], [0x2a3f5c, 1], [0x5f6368, 1], [0xc7cbcf, 1], [0x9aa39e, 0]],
-  // Rivian's Launch Green, Glacier White, Forest Green, Limestone, Midnight and El Cap Granite
-  r1s: [[0x4a5a3c, 1], [0xeceeec, 0], [0x2f3d33, 1], [0xcfc8b8, 0], [0x1c2330, 1], [0x6c6e70, 1]],
-  r1t: [[0x4a5a3c, 1], [0xeceeec, 0], [0x2f3d33, 1], [0xcfc8b8, 0], [0x3a5f78, 1], [0x6c6e70, 1]],
-  cybertruck: [[0xaeb3b7, 1], [0xa7acb0, 1], [0xb3b7ba, 1], [0xaaafb3, 1], [0x1b1d20, 0]],
+  // the electric cars: the sedan's white, black, grey, deep blue and red; the hatchback's matte greys, white, green and
+  // blue; the wedge truck in its bare stainless, now and then wrapped in black
+  evsedan: [[0xf2f3f4, 0], [0x15171a, 1], [0x5c6066, 1], [0x1f3a6b, 1], [0x9a1b22, 1], [0xbcc1c6, 1], [0xf2f3f4, 0]],
+  evhatch: [[0x8d9196, 0], [0xe9eaeb, 0], [0x3c4a3f, 1], [0x2a3f5c, 1], [0x5f6368, 1], [0xc7cbcf, 1], [0x9aa39e, 0]],
+  // the adventure EVs' greens, white, sand, midnight blue and granite grey
+  evsuv: [[0x4a5a3c, 1], [0xeceeec, 0], [0x2f3d33, 1], [0xcfc8b8, 0], [0x1c2330, 1], [0x6c6e70, 1]],
+  evpickup: [[0x4a5a3c, 1], [0xeceeec, 0], [0x2f3d33, 1], [0xcfc8b8, 0], [0x3a5f78, 1], [0x6c6e70, 1]],
+  wedgetruck: [[0xaeb3b7, 1], [0xa7acb0, 1], [0xb3b7ba, 1], [0xaaafb3, 1], [0x1b1d20, 0]],
   // the odd sports car, in the bold colours they're sold in: racing red, maize, orange, lime, bright blue, Michigan
   // blue, purple, teal, white, black, silver (11, a prime, so traffic's every-7th numbering doesn't land on one colour)
   sports: [[0xc8102e, 1], [0xffcb05, 0], [0xf26a1b, 1], [0x7fbf2a, 1], [0x1e5bd8, 1], [0x00274c, 1], [0x5b2a86, 1],
-    [0x0f8a8a, 1], [0xf2f3f4, 0], [0x121417, 1], [0xc3c8cd, 1]]
+    [0x0f8a8a, 1], [0xf2f3f4, 0], [0x121417, 1], [0xc3c8cd, 1]],
+  // the muscle coupes in the era's colours: deep red, dark green, black, Michigan blue, orange, plum, cream, gold
+  muscle: [[0x9b111e, 1], [0x1f4d2b, 1], [0x111214, 0], [0x00274c, 1], [0xe0601b, 0], [0x5a1f4a, 1], [0xe9dfc6, 0], [0xb08a2e, 1]],
+  // the supercars: red, yellow, lime, orange, white, black, a deep blue
+  supercar: [[0xc8102e, 1], [0xffcb05, 0], [0x8fd21e, 1], [0xf26a1b, 1], [0xf2f3f4, 0], [0x121417, 1], [0x1b3d8f, 1]],
+  // the roadsters: red, white, silver, British green, Michigan blue, yellow
+  roadster: [[0xb3121f, 1], [0xf2f3f4, 0], [0xbfc4c9, 1], [0x1f4a32, 1], [0x00274c, 1], [0xf2c230, 0]],
+  // the hot hatches: red, white, black, a bright blue, silver, grey, orange, Michigan blue, yellow, green, dark red
+  // (11, a prime)
+  coupe: [[0xc8102e, 1], [0xf2f3f4, 0], [0x121417, 1], [0x1e5bd8, 1], [0xc3c8cd, 1], [0x5c6066, 1], [0xe0601b, 1],
+    [0x00274c, 1], [0xf2c230, 0], [0x2f6b3a, 1], [0x6a1420, 1]],
+  // the grand tourers in their deep, quiet colours: racing green, silver, black, midnight blue, deep red, white
+  gt: [[0x1f4a32, 1], [0xbfc4c9, 1], [0x111214, 1], [0x1b2a4a, 1], [0x6a1420, 1], [0xf2f3f4, 0]]
 };
 // One of them for car number i (or a hash 0..1 times 1000), with its own trim, wheels and plate
 function annArborCar(kind, i) {
   const list = ANN_ARBOR_PAINT[kind] || ANN_ARBOR_PAINT.sedan;
   const [hex, metallic] = list[i % list.length];
-  const twoTone = kind === 'suv' && i % 9 === 4; // the odd black-roofed crossover
+  // the odd black-roofed crossover; a roadster's soft top, always; a muscle coupe's vinyl top, one in three
+  const twoTone = (kind === 'suv' && i % 9 === 4) || kind === 'roadster' || (kind === 'muscle' && i % 3 === 1);
   return {
     hex,
     style: carStyleCode({ livery: twoTone ? 4 : 0, metallic, trim: (i * 5) % 3, wheel: (i * 7) % 4, plate: (i * 11 + 3) % 16 })
   };
 }
+
+// Kinds saved under the names they had before (a game saved with one of them, a car left parked): read as today's
+const RENAMED_KINDS = { tesla: 'evsedan', ioniq: 'evhatch', r1s: 'evsuv', r1t: 'evpickup', cybertruck: 'wedgetruck', forester: 'wagon' };
+const kindNow = (kind) => RENAMED_KINDS[kind] || kind;
 
 const _carMaterialCache = new Map();
 const _carWheelMaterialCache = new Map();
@@ -2336,6 +2615,7 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
 export {
   CAR_PARTS,
   BODY_SPECS,
+  kindNow,
   carLayout,
   carBodyHalfWidthAt,
   carTipZ,

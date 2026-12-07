@@ -373,7 +373,7 @@ function buildBikeRoutes(group, network) {
           const dx = posts[k * 3] - x, dz = posts[k * 3 + 2] - z;
           const along = dx * sh + dz * ch, across = dx * ch - dz * sh;
           if (Math.abs(along) > hl || Math.abs(across) > hw + 0.05) return;
-          bendHeld[k] = 0.5;
+          bendHeld[k] = 0.12;
           if (bend[k] > 0.5) return;
           // folded the way the car is going
           const dir = Math.sign(sp);
@@ -408,8 +408,11 @@ function buildBikeRoutes(group, network) {
     } else wheelOn.fill(false);
     if (!bent.size) return;
     for (const k of bent) {
-      if (bendHeld[k] > 0) bendHeld[k] -= dt; // kept down while the car's still over it
-      else bend[k] = Math.max(0, bend[k] - dt * 1.6);
+      if (bendHeld[k] > 0) {
+        bendHeld[k] -= dt; // kept down while the car's still over it
+        // and slapping up off the back of it as it goes
+        if (bendHeld[k] <= 0 && feel) feel('flick', posts[k * 3], posts[k * 3 + 2], 0.7);
+      } else bend[k] = Math.max(0, bend[k] - dt * 1.6);
       const t = bend[k];
       // folded flat, then up again with a little wobble at the end
       const ang = t > 0 ? 1.45 * Math.min(1, t * 1.15) : 0;

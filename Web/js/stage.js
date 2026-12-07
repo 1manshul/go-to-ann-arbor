@@ -9,12 +9,19 @@ import { TIER, XBOX } from './device-tier.js';
 
 export const FILLS = !XBOX;
 const STAGE_W = 1920, STAGE_H = 1080;
+// The city itself is drawn at this much of the canvas's size, and FidelityFX Super Resolution 1 (main.js) brings it up
+// to the canvas: on a Mac about a third less of the graphics' time for a picture as sharp, and on a phone, whose city's
+// drawing stays the size it was (`scale`), a sharper picture than the browser's own stretching of it to the screen.
+// Not on the Xbox, whose fixed stage is tuned as it is.
+export const RENDER_SCALE = FILLS ? 0.75 : 1;
 
 // the window's size and the size drawn at, for its shape
 export function stageSize() {
   if (!FILLS) return { w: STAGE_W, h: STAGE_H, cssW: STAGE_W, cssH: STAGE_H, aspect: STAGE_W / STAGE_H };
   const cssW = Math.max(1, window.innerWidth), cssH = Math.max(1, window.innerHeight), aspect = cssW / cssH;
-  const scale = TIER.scale || 1, dpr = window.devicePixelRatio || 1;
+  // (the canvas a third bigger than the tier's drawing where that's smaller than the full stage, so the city's own
+  // drawing stays its size)
+  const scale = Math.min(1, (TIER.scale || 1) / RENDER_SCALE), dpr = window.devicePixelRatio || 1;
   const budget = Math.min(STAGE_W * STAGE_H * scale * scale, cssW * cssH * dpr * dpr);
   return { w: Math.max(1, Math.round(Math.sqrt(budget * aspect))), h: Math.max(1, Math.round(Math.sqrt(budget / aspect))), cssW, cssH, aspect };
 }

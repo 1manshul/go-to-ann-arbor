@@ -195,7 +195,7 @@ function createWaterSplash(scene) {
 
   // white water thrown up off a kayak's bow in the Argo Cascades (controllers.js kayakSpray): a fan of drops up and
   // over the bow, a puff or two of spray and a ring of foam. v the kayak's velocity over the bed, s 0-1.5
-  function spray(x, level, z, vx, vz, s) {
+  function spray(x, level, z, vx, vz, s, dry = false) {
     const sp = Math.hypot(vx, vz), ux = sp > 0.1 ? vx / sp : 0, uz = sp > 0.1 ? vz / sp : 0;
     for (let i = 0; i < 60 + 260 * s; i++) {
       const d = drop(), a = (random() - 0.5) * 2.6, out = 0.6 + random() * 1.8 * s;
@@ -207,7 +207,7 @@ function createWaterSplash(scene) {
     }
     for (let i = 0; i < 2 + 5 * s; i++) puff(x + (random() - 0.5), level + 0.3 + random() * 0.5 * s, z + (random() - 0.5),
       0.4 + random() * 0.5 * s, 0.8 + random() * 0.8, vx * 0.5, 0.25, vz * 0.5);
-    ring(x, level, z, 0.5, 0.8 + s, 2.2, 0.5 + 0.3 * Math.min(1, s));
+    if (!dry) ring(x, level, z, 0.5, 0.8 + s, 2.2, 0.5 + 0.3 * Math.min(1, s));
   }
 
   // Watching the player: who is in the water, and when they cross its surface. ent the active vehicle or null.

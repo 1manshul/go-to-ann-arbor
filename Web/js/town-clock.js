@@ -1,6 +1,6 @@
 // Ann Arbor's clock for how busy the town is: how many cars are out, and how many people on campus, downtown and in
 // the neighborhoods, by the hour shown (the real Detroit time under "Now", or a look's own hour), the weekday and
-// U-M's term. Classes keep Tower Time (start on the hour or the half hour, let out ten minutes early), so on class
+// U-M's term. Classes keep Michigan Time (start on the hour or the half hour, let out ten minutes early), so on class
 // days campus sidewalks fill from :50 to :00 and :20 to :30; Friday and Saturday nights downtown are busy until
 // Michigan's 2 a.m. last call, a short rush, then quiet.
 
@@ -58,7 +58,7 @@ function crowdShares(t) {
   let campus = lerpHour(CAMPUS, t.hour), downtown = lerpHour(DOWNTOWN, t.hour);
   const homes = lerpHour(HOMES, t.hour);
   const min = Math.round((t.hour % 1) * 60);
-  // between classes (Tower Time): the walks fill as one lets out and the next is about to start
+  // between classes (Michigan Time): the walks fill as one lets out and the next is about to start
   const surge = t.term === 'class' && t.hour >= 8.8 && t.hour < 18.5 && ((min >= 50) || (min >= 20 && min < 30));
   if (surge) campus *= 1.4;
   if (t.term === 'weekend') campus *= t.hour >= 11 && t.hour < 18 ? 0.55 : 0.75;

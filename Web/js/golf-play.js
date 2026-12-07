@@ -10,6 +10,7 @@
 // Holes: Huron Hills' from golf-holes.js, every other course's from golf-courses.js (OpenStreetMap's numbered holes,
 // each tee to its green as mapped), the tee and pin snapped to the mapped tee box and green nearest each end.
 import * as THREE from 'three/webgpu';
+import { phoneCanvas } from './device-tier.js';
 import { attribute, float } from 'three/tsl';
 import { hot, log, random, rumble, sound, save, load } from '../lamp-game.js';
 import { setupSceneCulling } from './scene-culling.js';
@@ -27,30 +28,74 @@ const turf = (x, z) => groundHeight(x, z) + TURF;
 
 const YD = 1.0936;
 const BALL_R = 0.0214, CUP_R = 0.108;
-// carry in metres at full power, launch angle in degrees, and how far a full shot runs on after landing on a fairway
-// (a real one's roll-out: the flight here has no drag or spin, so the ball comes down far faster than a real one does,
-// and the run is set from these instead of from the speed it lands with)
+// carry in metres at full power, launch angle in degrees and backspin in rpm (a good amateur's, as a launch monitor
+// reads them), and how far a full shot runs on after landing on a fairway (its roll-out, set from these rather than
+// from how the ball meets the turf). The ball flies through the air (flight): drag, the lift its backspin gives and
+// the wind, so it climbs, hangs and drops steeply as a real one does
 const CLUBS = [
-  { name: 'Driver', carry: 205, launch: 13, run: 24, tee: true },
-  { name: '3 Wood', carry: 185, launch: 15, run: 16 },
-  { name: '5 Iron', carry: 155, launch: 20, run: 9 },
-  { name: '7 Iron', carry: 135, launch: 26, run: 6 },
-  { name: '9 Iron', carry: 112, launch: 34, run: 4 },
-  { name: 'Wedge', carry: 85, launch: 44, run: 2.5 },
-  { name: 'Sand Wedge', carry: 55, launch: 52, run: 1.5 },
-  { name: 'Chip', carry: 32, launch: 40, run: 3 },
+  { name: 'Driver', carry: 205, launch: 12.5, spin: 2800, run: 24, tee: true },
+  { name: '3 Wood', carry: 185, launch: 11.5, spin: 3600, run: 16 },
+  { name: '5 Iron', carry: 155, launch: 15, spin: 5300, run: 9 },
+  { name: '7 Iron', carry: 135, launch: 18.5, spin: 6800, run: 6 },
+  { name: '9 Iron', carry: 112, launch: 24, spin: 8400, run: 4 },
+  { name: 'Wedge', carry: 85, launch: 29, spin: 9300, run: 2.5 },
+  { name: 'Sand Wedge', carry: 55, launch: 35, spin: 9800, run: 1.5 },
+  { name: 'Chip', carry: 32, launch: 28, spin: 3000, run: 3 },
   { name: 'Putter', carry: 24, launch: 0, putt: true }
 ];
 const PUTTER = CLUBS.length - 1, CHIP = CLUBS.length - 2, SAND = CLUBS.length - 3;
 // how a ball takes each surface: bounce, how much of a club's fairway run it gets on landing there, and how hard it
-// slows rolling (m/s²)
+// slows rolling (m/s²): the greens about 10 on the Stimpmeter (a ball let go at 1.83 m/s rolls 3 m), the fairways
+// and tees about 6, the rough far slower
 const SURFACE = {
-  green: { bounce: 0.15, run: 0.7, roll: 1.5, name: 'the green' },
-  fairway: { bounce: 0.32, run: 1, roll: 1.9, name: 'the fairway' },
-  tee: { bounce: 0.3, run: 1, roll: 2.0, name: 'the tee' },
-  rough: { bounce: 0.1, run: 0.2, roll: 9, name: 'the rough' },
+  green: { bounce: 0.15, run: 0.7, roll: 0.55, name: 'the green' },
+  fairway: { bounce: 0.32, run: 1, roll: 0.9, name: 'the fairway' },
+  tee: { bounce: 0.3, run: 1, roll: 1.0, name: 'the tee' },
+  rough: { bounce: 0.1, run: 0.2, roll: 4, name: 'the rough' },
   bunker: { bounce: 0, run: 0, roll: 99, name: 'a bunker' }
 };
+
+// --- the ball in the air -------------------------------------------------------------------------------------------
+// A golf ball (45.9 g, 42.7 mm): drag and the lift of its backspin from the air going by it (Smits & Smith's fit for a
+// dimpled ball: CD = 0.24 + 0.18 S, CL = 0.54 S^0.4, S the spin's speed at its surface over the air's), and gravity
+const AIR_K = 0.5 * 1.2 * Math.PI * 0.02135 ** 2 / 0.04593; // ½ρA/m, per metre
+const SPIN_DECAY = 25; // s: the spin's time to fall to a third
+const _acc = { x: 0, y: 0, z: 0 };
+// the acceleration of a ball going (vx, vy, vz) with backspin w (rad/s) in a wind (wx, wz)
+function airAccel(vx, vy, vz, w, wx, wz) {
+  const rx = vx - wx, rz = vz - wz, v = Math.hypot(rx, vy, rz) || 1e-6, h = Math.hypot(rx, rz);
+  const S = Math.min(0.4, BALL_R * w / v), cd = 0.24 + 0.18 * S, cl = S > 0 ? 0.54 * S ** 0.4 : 0;
+  const drag = AIR_K * cd * v, lift = AIR_K * cl * v * v;
+  _acc.x = -drag * rx; _acc.y = -drag * vy - 9.8; _acc.z = -drag * rz;
+  // backspin lifts square to the way it goes, up and back in the plane it travels in
+  if (h > 1e-4) { const k = lift / (v * h); _acc.x -= k * rx * vy; _acc.y += k * h * h; _acc.z -= k * rz * vy; }
+  return _acc;
+}
+// How far along the ground a ball struck at speed v (launch angle th, spin w) carries in still air before it comes down
+// to dh above where it was hit
+function carryOf(v, th, w, dh) {
+  let x = 0, y = 0, vx = v * Math.cos(th), vy = v * Math.sin(th);
+  const dt = 1 / 120;
+  for (let t = 0; t < 14; t += dt) {
+    const a = airAccel(vx, vy, 0, w, 0, 0);
+    vx += a.x * dt; vy += a.y * dt;
+    const px = x, py = y;
+    x += vx * dt; y += vy * dt;
+    w *= 1 - dt / SPIN_DECAY;
+    if (vy < 0 && y <= dh) return px + (x - px) * (py - dh) / Math.max(1e-6, py - y);
+  }
+  return x;
+}
+// the speed a club sends the ball at to come down d along the ground, dh above (still air)
+function launchSpeed(d, th, w, dh) {
+  let lo = 1, hi = 110;
+  for (let i = 0; i < 28; i++) { const m = (lo + hi) / 2; if (carryOf(m, th, w, dh) < d) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+}
+// The trees on the course (their trunks the city's colliders, knockdowns.js): a trunk is solid up to where the crown
+// begins, the crown a round mass of branches the ball may clip and drop out of
+const TRUNK_TOP = 0.45, CROWN_Y = 0.62, CROWN_RY = 0.36, CROWN_RX = 0.3;
+const ZERO_WIND = { x: 0, z: 0 };
 const RESULT = { '-3': 'Albatross', '-2': 'Eagle', '-1': 'Birdie', 0: 'Par', 1: 'Bogey', 2: 'Double bogey', 3: 'Triple bogey' };
 
 const hash01 = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return v - Math.floor(v); };
@@ -297,7 +342,7 @@ export class GolfPlay {
       c.font = '700 44px system-ui, sans-serif'; c.fillText(big, x0 + CW / 2, y0 + 56, CW - 30);
       c.font = '600 24px system-ui, sans-serif'; c.fillText(small, x0 + CW / 2, y0 + 100, CW - 30);
     });
-    const tex = new THREE.CanvasTexture(canvas);
+    const tex = new THREE.CanvasTexture(phoneCanvas(canvas)); // (half its size on a phone)
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     // a face on the back of each board, toward the way players come up to the tee
@@ -439,7 +484,7 @@ export class GolfPlay {
     o.t = 0;
     o.from.x = b.x; o.from.z = b.z;
     const toPin = Math.hypot(h.pin[0] - b.x, h.pin[1] - b.z);
-    const lie = o.strokes === 0 ? 'tee' : surfaceAt(b.x, b.z);
+    const lie = o.strokes === 0 || (b.x === h.tee[0] && b.z === h.tee[1]) ? 'tee' : surfaceAt(b.x, b.z); // (teed again after a penalty too)
     o.lie = lie;
     // putting on the green and its edge; otherwise the reach from this lie, and the shot starts at the pin or the reach
     o.putt = lie === 'green' || (toPin < 16 && lie !== 'bunker' && lie !== 'rough');
@@ -504,7 +549,15 @@ export class GolfPlay {
     const yd = Math.round(Math.hypot(h.pin[0] - b.x, h.pin[1] - b.z) * YD);
     const lie = o.strokes && (o.lie === 'rough' || o.lie === 'bunker') ? ` · In ${SURFACE[o.lie]?.name || 'the rough'}` : '';
     const shot = Math.round((o.dist || 0) * YD);
-    const text = `Hole ${this.holeNumber()} · Par ${h.par} · ${yd === 0 ? 'At the pin' : `${yd} yd to the pin`} · Stroke ${o.strokes + 1} · ${o.putt ? `${Math.round((o.dist || 0) * 3.281)} ft` : `${shot} yd`} shot${lie}`;
+    // the wind, as a caddie would put it: how strong, and against, with or across the shot
+    const w = this.cm.golfWind, ws = w ? Math.hypot(w.x, w.z) : 0;
+    let breeze = '';
+    if (!o.putt && ws > 0.9) {
+      const ax = Math.cos(o.aim), az = Math.sin(o.aim), along = (w.x * ax + w.z * az) / ws, across = (w.z * ax - w.x * az) / ws;
+      const way = along > 0.7 ? 'helping' : along < -0.7 ? 'into you' : across > 0 ? 'left to right' : 'right to left';
+      breeze = ` · Wind ${Math.round(ws * 2.237)} mph ${way}`;
+    }
+    const text = `Hole ${this.holeNumber()} · Par ${h.par} · ${yd === 0 ? 'At the pin' : `${yd} yd to the pin`} · Stroke ${o.strokes + 1} · ${o.putt ? `${Math.round((o.dist || 0) * 3.281)} ft` : `${shot} yd`} shot${lie}${breeze}`;
     if (this.words.textContent !== text) this.words.textContent = text;
   }
 
@@ -841,13 +894,19 @@ export class GolfPlay {
       const roll = (SURFACE[surfaceAt(b.x, b.z)].roll + SURFACE[surfaceAt(t.x, t.z)].roll) / 2;
       const v = Math.sqrt(2 * roll * d);
       b.vx = cx * v; b.vz = cz * v; b.vy = 0;
+      b.spin = 0;
+      o.treeHit = false;
       o.rolling = true;
     } else {
-      // through the air at the club's angle, coming down on the spot (higher or lower ground there allowed for)
-      const th = club.launch * Math.PI / 180, tn = Math.tan(th), cs = Math.cos(th);
-      const dh = turf(t.x, t.z) + BALL_R - b.y, den = Math.max(d * tn - dh, d * tn * 0.25);
-      const v = Math.sqrt(9.8 * d * d / (2 * cs * cs * den));
+      // through the air at the club's angle and spin, struck to come down on the spot in still air (higher or lower
+      // ground there allowed for); the wind then carries it where it will
+      const th = club.launch * Math.PI / 180, cs = Math.cos(th), w = (club.spin || 0) * Math.PI / 30;
+      const dh = turf(t.x, t.z) + BALL_R - b.y;
+      const v = launchSpeed(d, th, w, Math.min(dh, d * Math.tan(th) * 0.5));
       b.vx = cx * cs * v; b.vz = cz * cs * v; b.vy = Math.sin(th) * v;
+      b.spin = w;
+      o.treeHit = false;
+      log(`[golf] ${Math.round(v * 2.237)} mph off the face, ${club.launch}° up, ${club.spin} rpm`);
       b.y += 0.01;
       o.rolling = false;
     }
@@ -867,10 +926,15 @@ export class GolfPlay {
     const steps = Math.ceil(dt / (1 / 240));
     const step = dt / steps;
     o.hangTime += dt;
+    // the wind (outdoors.js, the airport's, a little less down at a ball's height) and the trees it might meet
+    const wind = this.cm.golfWind || ZERO_WIND, trees = this.treesNear(b.x, b.z, 25);
     for (let s = 0; s < steps; s++) {
       if (!o.rolling) {
-        b.vy -= 9.8 * step;
+        const a = airAccel(b.vx, b.vy, b.vz, b.spin || 0, wind.x, wind.z);
+        b.vx += a.x * step; b.vy += a.y * step; b.vz += a.z * step;
+        b.spin = (b.spin || 0) * (1 - step / SPIN_DECAY);
         b.x += b.vx * step; b.y += b.vy * step; b.z += b.vz * step;
+        if (trees.length) this.throughTrees(b, trees, step);
         const g = turf(b.x, b.z) + BALL_R;
         if (b.y > g) continue;
         b.y = g;
@@ -879,7 +943,10 @@ export class GolfPlay {
         const surf = SURFACE[surfaceAt(b.x, b.z)];
         // straight in the cup on the fly, or close enough to drop off the bounce
         if (Math.hypot(b.x - h.pin[0], b.z - h.pin[1]) < CUP_R + 0.03 && Math.hypot(b.vx, b.vz) < 9) return this.holed();
-        b.vy = -b.vy * surf.bounce;
+        // backspin takes some of the hop out of a landing (a wedge sits down where a driver bounds on)
+        b.vy = -b.vy * surf.bounce * (o.landed ? 1 : 1 - Math.min(0.5, (b.spin || 0) / 2000));
+        // (a ball dropping out of a tree, its run long gone, only bounces and stops)
+        if (o.treeHit) { b.vx *= 0.5; b.vz *= 0.5; }
         if (!o.landed) {
           // the first landing takes most of the speed off, as a real ball's spin and the drag it has slowed by do: what's
           // left carries it the club's run for this surface (less for a shorter swing), the hop and the roll together
@@ -902,15 +969,77 @@ export class GolfPlay {
         if (sp2 <= slow) { b.vx = b.vz = 0; } else { b.vx *= 1 - slow / sp2; b.vz *= 1 - slow / sp2; }
         b.x += b.vx * step; b.z += b.vz * step;
         b.y = turf(b.x, b.z) + BALL_R;
+        if (trees.length) this.throughTrees(b, trees, step);
         o.rolled += sp * step;
         const toCup = Math.hypot(b.x - h.pin[0], b.z - h.pin[1]);
-        if (toCup < CUP_R && sp < 1.7) return this.holed();
+        // in: over the cup slowly enough to drop (a real one lips out above about 1.3 m/s, less off-centre)
+        if (toCup < CUP_R && sp < 1.4 * Math.sqrt(1 - (toCup / CUP_R) ** 2 * 0.6)) return this.holed();
         if (inWater(b.x, b.z)) return this.penalty('In the water');
         // at rest: still, and not on a slope steep enough to move it
-        if (Math.hypot(b.vx, b.vz) < 0.04 && Math.hypot(gx, gz) * 7 < surf.roll * 1.2) return this.stopped();
+        // (still where the grass holds it against the slope: on a green up to about 8%, the fairway about 13%)
+        if (Math.hypot(b.vx, b.vz) < 0.04 && Math.hypot(gx, gz) * 7 < surf.roll) return this.stopped();
         if (o.hangTime > 25) return this.stopped();
       }
     }
+  }
+
+  // the trees within r of (x, z): { x, z, g (the ground at its foot), trunk, h }
+  treesNear(x, z, r) {
+    const out = this._trees || (this._trees = []);
+    out.length = 0;
+    for (const c of this.cm.nearColliders?.(x, z, r) || []) {
+      const k = c.knock;
+      if (!k || k.kind !== 'tree' || k.down || (k.x - x) ** 2 + (k.z - z) ** 2 > r * r) continue;
+      const h = k.height || 8;
+      out.push({ x: k.x, z: k.z, g: groundHeight(k.x, k.z), trunk: k.trunk || 0.2, h });
+    }
+    return out;
+  }
+  // A ball among the trees: off a trunk it glances away, and in a crown each metre it goes through has a chance of
+  // clipping a branch, which takes most of its speed and turns it, mostly down; the leaves slow it a little as it goes
+  throughTrees(b, trees, step) {
+    const o = this.on;
+    for (const t of trees) {
+      const dx = b.x - t.x, dz = b.z - t.z, d = Math.hypot(dx, dz), up = b.y - t.g;
+      if (up < 0 || up > t.h) continue;
+      const tr = t.trunk * (up < 0.5 ? 1.4 : 1) + BALL_R;
+      if (up < t.h * TRUNK_TOP && d < tr) {
+        const nx = dx / (d || 1), nz = dz / (d || 1), into = b.vx * nx + b.vz * nz;
+        b.x = t.x + nx * tr; b.z = t.z + nz * tr;
+        if (into < 0) {
+          // back off the bark at about half the speed it hit with, sliding on along it a little slower
+          const tx = b.vx - into * nx, tz = b.vz - into * nz;
+          b.vx = tx * 0.75 - into * 0.45 * nx; b.vz = tz * 0.75 - into * 0.45 * nz;
+          this.treeKnock(Math.abs(into), b);
+        }
+        continue;
+      }
+      if (o.rolling) continue;
+      const rx = Math.max(1.6, t.h * CROWN_RX), ry = t.h * CROWN_RY, cy = t.h * CROWN_Y;
+      const e = (d / rx) ** 2 + ((up - cy) / ry) ** 2;
+      if (e > 1) continue;
+      const sp = Math.hypot(b.vx, b.vy, b.vz);
+      // the leaves and twigs
+      const keep = 1 - Math.min(0.5, 0.6 * step);
+      b.vx *= keep; b.vy *= keep; b.vz *= keep;
+      // a branch, more likely deeper in
+      if (random() < sp * step * 0.3 * (1.3 - e)) {
+        const k = 0.2 + random() * 0.35, a = random() * Math.PI * 2, spread = sp * k * 0.8;
+        b.vx = b.vx * k * 0.5 + Math.cos(a) * spread * 0.6;
+        b.vz = b.vz * k * 0.5 + Math.sin(a) * spread * 0.6;
+        b.vy = Math.min(b.vy * k * 0.3, 0) - random() * spread * 0.4;
+        b.spin = (b.spin || 0) * 0.3;
+        this.treeKnock(sp * 0.4, b);
+      }
+    }
+  }
+  // the ball's knock on wood: its run on landing is gone, and a tock
+  treeKnock(speed, b) {
+    const o = this.on;
+    if (!o.treeHit) log(`[golf] into a tree at ${Math.round(speed * 2.237)} mph`);
+    o.treeHit = true;
+    o.landed = true;
+    if (speed > 2 && this.soundOn()) sound.play(this.sounds.putt, { volume: Math.min(0.5, 0.15 + speed * 0.02), pitch: 1.5 + random() * 0.4 });
   }
 
   stopped() {

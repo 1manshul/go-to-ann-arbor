@@ -1,12 +1,14 @@
-import { gpuOnly } from './gpu-only.js';
+import { gpuOnly, dropBuffers } from './gpu-only.js';
 import { createShrubs } from './trees.js';
 import { TIER } from './device-tier.js';
 import * as THREE from 'three/webgpu';
-import { Fn, attribute, float, vec2, vec3, color, fract, floor, abs, clamp, max, min, mix, step, smoothstep, sin, fwidth, uv, texture, pow, mod } from 'three/tsl';
-import { cityUniforms } from './tsl-materials.js';
-import { nearestRoads } from './city-config.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { Fn, attribute, float, vec2, vec3, color, fract, floor, abs, clamp, max, min, mix, step, smoothstep, sin, fwidth, uv, texture, pow, mod, dFdx, dFdy, positionWorld, normalWorldGeometry, cameraPosition, normalize, cross, dot, sign, length } from 'three/tsl';
+import { cityUniforms, menorahNodes } from './tsl-materials.js';
+import { nearestRoads, PARKING_LOTS } from './city-config.js';
 import { historicDistrictAt } from './districts.js';
 import { groundHeight } from './terrain.js';
+import { festive, lightStringMaterial, LightStrings } from './holidays.js';
 import { GEO } from './city-geodata.js';
 
 // Ann Arbor's houses, from the city's surveyed footprints and heights. Each footprint is split into its main block and
@@ -61,6 +63,7 @@ const LAWN_Y = LIFT.lawn;
 // how far up a house's wall the uphill lawn may reach on a sloping lot
 const UPHILL = 0.7, DOWNHILL = 0.8, BANKED = 1.5;
 import { LIFT } from './ground-lifts.js';
+import { curbCuts } from './yards.js';
 const STUCCO = [0xe6dcc4, 0xd7cbb0, 0xc9bfa8, 0xe9e2d2];
 const SHAKES = [0x8a6a4a, 0x6e5a45, 0x7d7a68, 0x5f6b55];
 // a building look's wall color indexes its material's palette (clapboard: SIDING, then HERITAGE)
@@ -135,6 +138,56 @@ function streetDirection(cx, cz) {
   }
   const L = Math.hypot(bx - cx, bz - cz) || 1;
   return { x: (bx - cx) / L, z: (bz - cz) / L };
+}
+
+// Whether (x, z) is in a driveway's or an alley's mouth (yards.js curb cuts), in 20 m cells
+let cutCells = null;
+function onCurbCut(x, z) {
+  if (!cutCells) {
+    cutCells = new Map();
+    const C = curbCuts();
+    for (let i = 0; i < C.length; i += 5) {
+      const k = Math.floor(C[i] / 20) * 100000 + Math.floor(C[i + 1] / 20);
+      if (!cutCells.has(k)) cutCells.set(k, []);
+      cutCells.get(k).push(C[i], C[i + 1], C[i + 4]);
+    }
+  }
+  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+    const l = cutCells.get((Math.floor(x / 20) + a) * 100000 + Math.floor(z / 20) + b);
+    if (l) for (let i = 0; i < l.length; i += 3) if (Math.hypot(l[i] - x, l[i + 1] - z) < l[i + 2] / 2 + 1) return true;
+  }
+  return false;
+}
+
+// Whether (x, z) is on a surface parking lot (city-config.js PARKING_LOTS), its holes left out: lots in 100 m cells
+let lotCells = null;
+function onParkingLot(x, z) {
+  if (!lotCells) {
+    lotCells = new Map();
+    for (const rings of PARKING_LOTS) {
+      const o = rings[0];
+      if (!o || o.length < 3) continue;
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (const p of o) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+      for (let i = Math.floor(x0 / 100); i <= Math.floor(x1 / 100); i++) for (let j = Math.floor(z0 / 100); j <= Math.floor(z1 / 100); j++) {
+        const k = i * 100000 + j;
+        if (!lotCells.has(k)) lotCells.set(k, []);
+        lotCells.get(k).push(rings);
+      }
+    }
+  }
+  const inside = (ring) => {
+    let c = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[i], b = ring[j];
+      if ((a.z > z) !== (b.z > z) && x < ((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x) c = !c;
+    }
+    return c;
+  };
+  for (const rings of lotCells.get(Math.floor(x / 100) * 100000 + Math.floor(z / 100)) || []) {
+    if (inside(rings[0]) && !rings.slice(1).some(inside)) return true;
+  }
+  return false;
 }
 
 // How far along the ray from (x, z) toward (nx, nz) the nearest road's edge is, or -1
@@ -441,6 +494,55 @@ function createHouseWallMaterial() {
   // (the panes catch the sky: a mid blue-grey, lighter toward the top, not black holes)
   const glassColor = mix(color(0x2c3640), color(0x5a6874), smoothstep(WYB.add(0.2), WYT, WY));
   const glass = winOpen.mul(float(1.0).sub(muntin));
+  // Before Christmas (holidays.js): a lit tree behind one of the front's ground floor windows at some houses, an electric
+  // candle on each sill of the front at others, and a wreath on the door at many
+  const festive = cityUniforms.uFestive;
+  const rx = fract(seed.mul(11.37).add(0.31)), rw = fract(seed.mul(4.91).add(0.17));
+  const front0 = frontLike.mul(wallShow).mul(float(1.0).sub(isDoorBay));
+  const treeBay = mix(float(0.0), n.sub(1.0), step(0.5, fract(seed.mul(8.3))));
+  const treeWin = festive.mul(max(isDoorWall, step(fract(len.mul(3.7).add(seed)), 0.5))).mul(front0).mul(step(abs(row), 0.1)).mul(step(abs(col.sub(treeBay)), 0.1)).mul(step(rx, 0.4));
+  // (it stands half a metre in behind the glass: seen past the window's edges as the player goes by. Which way along the
+  // wall `u` runs comes from how it changes over the pixel)
+  const eye = normalize(positionWorld.sub(cameraPosition));
+  const along = normalize(cross(vec3(0, 1, 0), normalWorldGeometry));
+  const uSign = sign(dot(dFdx(positionWorld), along).mul(dFdx(u)).add(dot(dFdy(positionWorld), along).mul(dFdy(u))));
+  const back = float(0.5).div(max(abs(dot(eye, normalWorldGeometry)), 0.25));
+  const tX = WX.add(dot(eye, along).mul(uSign).mul(back)), tY = y.add(eye.y.mul(back));
+  const tH = tY.div(2.05), tier = fract(tH.mul(5.0));
+  const tWide = max(float(1.0).sub(tH).mul(0.68).mul(float(1.12).sub(tier.mul(0.3))), 0.0);
+  const treeShape = smoothstep(fwU, fwU.negate(), abs(tX).sub(tWide)).mul(step(tH, 1.0));
+  const treeStar = step(abs(tX).add(abs(tY.sub(2.12))), 0.1);
+  const tG = vec2(tX, tY).div(0.13), tId = floor(tG);
+  const tB = fract(sin(tId.x.mul(12.99).add(tId.y.mul(78.23)).add(seed)).mul(43758.5));
+  const tD = length(fract(tG).sub(0.5).add(vec2(tB.sub(0.5), fract(tB.mul(7.3)).sub(0.5)).mul(0.4)));
+  const tFine = float(1.0).sub(smoothstep(0.02, 0.06, max(fwU, fwV)));
+  const tBulb = mix(float(0.14), smoothstep(0.26, 0.12, tD).mul(step(0.25, tB)).add(smoothstep(0.8, 0.0, tD).mul(0.12)), tFine);
+  const tHue = fract(tB.mul(31.7));
+  const tMany = mix(mix(mix(vec3(1.0, 0.12, 0.08), vec3(0.12, 0.95, 0.22), step(0.25, tHue)), vec3(0.2, 0.4, 1.0), step(0.5, tHue)), vec3(1.0, 0.6, 0.12), step(0.75, tHue));
+  const tBulbCol = mix(vec3(1.0, 0.72, 0.38), mix(vec3(0.62, 0.45, 0.4), tMany, tFine), step(0.45, fract(seed.mul(6.7))));
+  const treeMask = treeWin.mul(glass).mul(max(treeShape, treeStar)).toVar();
+  const treeGlow = mix(tBulbCol.mul(tBulb).mul(2.6), vec3(2.2, 1.6, 0.7), treeStar).toVar();
+  // candles, a pair's in the middle of each sash
+  const candle = festive.mul(front0).mul(glass).mul(step(0.4, rx)).mul(step(rx, 0.62));
+  const cX = abs(mix(WX, abs(WX).sub(WHW.mul(0.5)), step(0.5, pairedW))), cY = WY.sub(WYB);
+  const candleStick = candle.mul(step(cX, 0.022)).mul(step(cY, 0.24));
+  const flame = candle.mul(float(1.0).sub(smoothstep(0.0, 1.0, length(vec2(cX.div(max(float(0.028), fwU)), cY.sub(0.28).div(max(float(0.045), fwV)))))));
+  const halo = candle.mul(pow(max(float(1.0).sub(length(vec2(cX, cY.sub(0.28))).div(0.3)), 0.0), 2.0)).mul(0.3);
+  // in the nights of Hanukkah, at a few other houses, a menorah on the sill of that window
+  const jewish = step(0.62, rx).mul(step(rx, 0.68)).mul(step(0.5, cityUniforms.uMenorah));
+  const menorahWin = jewish.mul(isDoorWall).mul(front0).mul(step(abs(row), 0.1)).mul(step(abs(col.sub(treeBay)), 0.1)).mul(glass);
+  // (a pair of sashes has it in the one on the left of the wall)
+  const menorah = menorahNodes(WX.add(WHW.mul(0.5).mul(step(0.5, pairedW))).mul(uSign), WY.sub(WYB), max(fwU, fwV));
+  const menorahBody = menorahWin.mul(max(menorah.body, menorah.candles)), menorahFire = menorahWin.mul(menorah.flame);
+  // the wreath
+  const wP = vec2(x, y.sub(1.56)), wR = length(wP);
+  const wLeaf = sin(wP.x.mul(97.0).add(sin(wP.y.mul(71.0)).mul(3.0))).mul(sin(wP.y.mul(89.0))).mul(0.5).add(0.5);
+  const wOn = festive.mul(step(rw, 0.55)).mul(float(1.0).sub(step(0.62, rx).mul(step(rx, 0.68)))).mul(isDoorBay).mul(rowFits);
+  const wreath = wOn.mul(step(abs(wR.sub(0.21)), wLeaf.mul(0.025).add(0.06)));
+  const bowP = vec2(x, y.sub(1.36));
+  const wBow = wOn.mul(max(step(abs(abs(bowP.x).sub(0.06)).div(0.06).add(abs(bowP.y).div(0.05)), 1.0), step(abs(bowP.x).sub(0.015).sub(bowP.y.negate().mul(0.25)).abs(), 0.02).mul(step(bowP.y, 0.0)).mul(step(-0.17, bowP.y))));
+  const wBerry = wOn.mul(step(length(fract(wP.div(0.11)).sub(0.5)), 0.17)).mul(step(abs(wR.sub(0.21)), 0.05)).mul(tFine);
+
   mat.colorNode = Fn(() => {
     let c = clap;
     c = mix(c, brick, matIs(M_BRICK));
@@ -451,16 +553,26 @@ function createHouseWallMaterial() {
     c = mix(c, accent.mul(louver), shutter);
     c = mix(c, trimColor, max(winTrim, doorTrim));
     c = mix(c, glassColor, glass);
+    c = mix(c, vec3(0.025, 0.085, 0.038).mul(float(1.2).sub(tier.mul(0.6))).add(glassColor.mul(0.2)), treeMask);
+    c = mix(c, vec3(0.8, 0.78, 0.7), candleStick);
+    c = mix(c, mix(vec3(0.42, 0.29, 0.09), vec3(0.7, 0.75, 0.9), menorah.candles), menorahBody);
     c = mix(c, trimColor, winOpen.mul(muntin));
     c = mix(c, accent, doorOpen);
     c = mix(c, glassColor, doorGlass);
+    c = mix(c, vec3(0.02, 0.085, 0.03).mul(wLeaf.add(0.5)), wreath);
+    c = mix(c, vec3(0.55, 0.02, 0.03), max(wBow, wBerry));
     c = mix(c, mix(color(0x8e8a83), stoneOf(color(0x8a8278)), stoneFoundation), foundation);
     c = mix(c, trimColor, garageTrim);
     c = mix(c, color(0xe9e6dc).mul(panelLine), garageDoor);
     return c;
   })();
   mat.roughnessNode = mix(float(0.82), float(0.12), max(glass, doorGlass));
-  mat.emissiveNode = vec3(1.0, 0.72, 0.42).mul(max(glass.mul(lit), doorGlass).mul(nightFactor).mul(0.9));
+  // (and the door's lit glass in the wreath's ring and just round it stays dark: lit behind it, the ring read as a
+  // glowing halo at night)
+  const wreathed = max(max(wreath, max(wBow, wBerry)), wOn.mul(step(wR, 0.3)));
+  const roomGlow = vec3(1.0, 0.72, 0.42).mul(max(glass.mul(lit).mul(float(1.0).sub(treeMask.mul(0.97))).mul(float(1.0).sub(max(candleStick, menorahBody))), doorGlass).mul(float(1.0).sub(wreathed)).mul(nightFactor).mul(0.9));
+  mat.emissiveNode = roomGlow.add(vec3(0.1, 0.06, 0.02).mul(menorahBody).mul(nightFactor)).add(treeGlow.mul(treeMask).mul(nightFactor.mul(0.75).add(0.25)))
+    .add(vec3(1.0, 0.6, 0.22).mul(flame.mul(2.4).add(halo).add(menorahFire.mul(2.6)).add(menorahWin.mul(menorah.halo))).mul(nightFactor.mul(0.8).add(0.2)));
   return mat;
 }
 
@@ -480,6 +592,29 @@ function createRailMaterial() {
 }
 
 let wallMaterial = null, solidMaterial = null, railMaterial = null, stepMaterial = null, lampMaterial = null;
+let mailboxGeometry = null, mailboxMaterial = null;
+// A curbside mailbox: a black steel box with a rounded top on a wooden post, its door (+z) to the street and its red
+// flag down on its side
+function createMailboxGeometry() {
+  const parts = [];
+  const add = (geo, hex, x, y, z) => {
+    const g = geo.toNonIndexed().translate(x, y, z), c = new THREE.Color(hex).convertSRGBToLinear(), n = g.attributes.position.count;
+    const col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.deleteAttribute('uv');
+    parts.push(g);
+  };
+  const POST = 0x6e5b44, BOX = 0x1d1f21, FLAG = 0xb3261e;
+  add(new THREE.BoxGeometry(0.09, 1.02, 0.09), POST, 0, 0.51, -0.12);
+  add(new THREE.BoxGeometry(0.07, 0.05, 0.42), POST, 0, 0.99, 0);
+  add(new THREE.BoxGeometry(0.17, 0.12, 0.48), BOX, 0, 1.08, 0.02);
+  add(new THREE.CylinderGeometry(0.085, 0.085, 0.48, 12, 1, false, -Math.PI / 2, Math.PI).rotateX(Math.PI / 2), BOX, 0, 1.14, 0.02);
+  add(new THREE.BoxGeometry(0.17, 0.2, 0.012), 0x2a2c2f, 0, 1.12, 0.265);
+  add(new THREE.BoxGeometry(0.012, 0.03, 0.2), FLAG, 0.092, 1.1, -0.02);
+  add(new THREE.BoxGeometry(0.012, 0.07, 0.05), FLAG, 0.092, 1.13, -0.1);
+  return mergeGeometries(parts);
+}
 
 // The garage doors, in 16 m cells: [x0, z0, x1, z1]
 const DOOR_CELL = 16;
@@ -650,7 +785,7 @@ function roofOf(hc, R, spec) {
       const p = k[i], q = k[(i + 1) % 4];
       sQuad(c, p, q, [q[0], top, q[2]], [p[0], top, p[2]], trim);
     }
-    return { ...frame, soffit: top, ends: null };
+    return { ...frame, soffit: top, ends: null, edges: k.map((p, i) => [p, k[(i + 1) % 4]].map((e) => [e[0], e[1] - 0.1, e[2]])) };
   }
 
   if (spec.type === 'hip') {
@@ -667,7 +802,8 @@ function roofOf(hc, R, spec) {
       fQuad(c, p, q, [q[0], eY - F, q[2]], [p[0], eY - F, p[2]], trim);
       fQuad(c, [p[0], eY - F, p[2]], [q[0], eY - F, q[2]], w[(i + 1) % 4], w[i], soff);
     }
-    return { ...frame, soffit: eY - F, ends: null };
+    const lit = [W(-A - 0.04, -B - 0.04, eY - F / 2), W(A + 0.04, -B - 0.04, eY - F / 2), W(A + 0.04, B + 0.04, eY - F / 2), W(-A - 0.04, B + 0.04, eY - F / 2)];
+    return { ...frame, soffit: eY - F, ends: null, edges: lit.map((p, i) => [p, lit[(i + 1) % 4]]) };
   }
 
   // Gable, gambrel and lean-to: a profile across the ridge, swept along it
@@ -705,7 +841,11 @@ function roofOf(hc, R, spec) {
     fQuad(c, W(A0, wb, ey - F), W(A1, wb, ey - F), W(A1, eb, ey - F), W(A0, eb, ey - F), soff);
     soffitY = Math.min(soffitY, ey - F);
   }
-  return { ...frame, soffit: soffitY, ends };
+  // where a string of lights runs (holidays.js): the eaves, and up the rakes at both ends
+  const edges = [];
+  for (const [eb, ey] of [prof[0], prof[prof.length - 1]]) edges.push([W(A0, eb + Math.sign(eb) * 0.04, ey - F / 2), W(A1, eb + Math.sign(eb) * 0.04, ey - F / 2)]);
+  for (const sa of [-1, 1]) edges.push(prof.map(([b, y]) => W(sa * (A1 + 0.04), b, y - F / 2)));
+  return { ...frame, soffit: soffitY, ends, edges };
 }
 
 // A dormer on the roof `F` (gable or hip), on the slope toward sb (+1 or -1 along b), centered at ac along the ridge
@@ -815,6 +955,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
   const steps = [];  // x, y0, z, yaw, width, height, depth, r, g, b
   const shrubs = []; // x, y, z, radius, r, g, b
   const lamps = [];  // x, y, z, yaw
+  const mailboxes = []; // x, y, z, yaw: a mailbox on a post at the curb, out front of a newer house (knockdowns.js)
 
   wallMaterial ||= createHouseWallMaterial();
   solidMaterial ||= new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.88, side: THREE.DoubleSide });
@@ -825,7 +966,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     if (!c) cells.set(key, (c = { pos: [], nor: [], col: [], info: [], house: [], style: [], idx: [], sPos: [], sCol: [] }));
     // the fine parts in 500 m squares, so the scene's culling hides those further off (set per house: fQuad)
     const fk = Math.floor(x / 500) + ',' + Math.floor(z / 500);
-    if (!fineCells.has(fk)) fineCells.set(fk, { pos: [], col: [] });
+    if (!fineCells.has(fk)) fineCells.set(fk, { pos: [], col: [], lights: new LightStrings() });
     c.fine = fineCells.get(fk);
     return c;
   };
@@ -1075,6 +1216,12 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       for (const R of r.collider.roofs) r.collider.maxY = Math.max(r.collider.maxY, R.top + (R.type === 'flat' ? 0.35 : R.rh));
     }
     const MF = frames[0];
+    // Christmas lights on about a third of them, in their weeks: warm white mostly, the old many-colored, red and green or
+    // ice blue strings
+    if (festive() && !garage && MF.edges && id(71) < (apt ? 0.1 : 0.34)) {
+      const s = id(72), style = s < 0.45 ? 0 : s < 0.78 ? 1 : s < 0.9 ? 2 : 3;
+      for (const line of MF.edges) c.fine.lights.run(line, [0, 1, 0], style);
+    }
     // Dormers where the photo shows them, else on a storey-and-a-half house and on many foursquares' hipped roofs
     const dormersSeen = look >> 13 & 3;
     const dormered = dormersSeen ? dormersSeen === 2 : storeys === 1.5 || (type === 'hip' && storeys >= 2 && id(13) < 0.7);
@@ -1262,12 +1409,37 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       const walkLen = toStreet - 4.5;
       if (walkLen > 0.8 && walkLen < 30) {
         const n = Math.ceil(walkLen / 2.5), walkRGB = lin(CONCRETE);
-        for (let k = 0; k < n; k++) {
-          const d0 = startD + (walkLen * k) / n, d1 = startD + (walkLen * (k + 1)) / n;
-          const p = [Q(doorT - 0.6, d0), Q(doorT + 0.6, d0), Q(doorT + 0.6, d1), Q(doorT - 0.6, d1)]
-            .map((q) => [q.x, groundHeight(q.x, q.z) + LAWN_Y + 0.03, q.z]);
-          fQuad(c, p[0], p[1], p[2], p[3], walkRGB);
-        }
+        // each piece cut smaller (in four, down to 30 cm) where the ground bends under it more than a centimetre
+        // from its two triangles' planes: on a hill a 2.5 m piece laid flat between its corners had the lawn, which
+        // follows the ground, bulge up through it and hide it seen low, flickering as the camera moved
+        const at = (t, d) => { const q = Q(t, d); return [q.x, groundHeight(q.x, q.z) + LAWN_Y + 0.03, q.z]; };
+        const lay = (t0, t1, d0, d1) => {
+          const A = at(t0, d0), B = at(t1, d0), C = at(t1, d1), D = at(t0, d1);
+          if (d1 - d0 > 0.3) {
+            const off = (u, v) => { // the ground over the piece's own surface at (u, v) of it, 0 to 1 each way
+              const q = at(t0 + (t1 - t0) * u, d0 + (d1 - d0) * v);
+              const plane = u >= v ? A[1] + (B[1] - A[1]) * u + (C[1] - B[1]) * v : A[1] + (C[1] - D[1]) * u + (D[1] - A[1]) * v;
+              return q[1] - plane;
+            };
+            if ([[0.5, 0.5], [0.5, 0], [1, 0.5], [0.5, 1], [0, 0.5], [0.75, 0.25], [0.25, 0.75]].some(([u, v]) => off(u, v) > 0.01)) {
+              const tm = (t0 + t1) / 2, dm = (d0 + d1) / 2;
+              lay(t0, tm, d0, dm); lay(tm, t1, d0, dm); lay(tm, t1, dm, d1); lay(t0, tm, dm, d1);
+              return;
+            }
+          }
+          fQuad(c, A, B, C, D, walkRGB);
+        };
+        for (let k = 0; k < n; k++) lay(doorT - 0.6, doorT + 0.6, startD + (walkLen * k) / n, startD + (walkLen * (k + 1)) / n);
+      }
+      // (Lamp: a newer house's mail comes to a box on a post at the curb, out on the tree lawn by the walk, where the
+      // carrier reaches it from the truck, its door to the street; an older one's, as in Ann Arbor's old neighbourhoods,
+      // to a box or a slot by the front door. Not in a driveway's mouth, nor at a corner's curb ramps, nor out on a
+      // parking lot a house fronts; main.js keeps it off a street tree's or a pole's spot)
+      if (walkLen > 0.8 && walkLen < 30 && !historic && !apt && (modern || ranch) && id(24) < 0.8) {
+        const m = Q(doorT + (id(25) < 0.5 ? -1 : 1) * (0.8 + id(26) * 0.6), startD + toStreet - 0.45);
+        const street = nearestRoads(m.x, m.z, 30)[0]?.road;
+        const corner = nearestRoads(m.x, m.z, 14).some(({ road }) => road !== street && road.name !== street?.name);
+        if (!corner && !onCurbCut(m.x, m.z) && ![[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]].some(([a, b]) => onParkingLot(m.x + a, m.z + b))) mailboxes.push(m.x, groundHeight(m.x, m.z) + LAWN_Y, m.z, Math.atan2(N.x, N.z));
       }
     }
     houses++;
@@ -1306,6 +1478,12 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     }
   }
   for (const f of fineCells.values()) {
+    if (!f.lights.empty) {
+      const m = new THREE.Mesh(f.lights.geometry(), lightStringMaterial());
+      m.name = 'HouseLights';
+      m.userData.cullDistance = 700;
+      group.add(m);
+    }
     if (!f.pos.length) continue;
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(f.pos, 3));
@@ -1395,6 +1573,20 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     }
   }
 
+  if (mailboxes.length) {
+    mailboxGeometry ||= createMailboxGeometry();
+    mailboxMaterial ||= new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.2 });
+    const count = mailboxes.length / 4, sites = [];
+    const mesh = instanced(mailboxGeometry, mailboxMaterial, count, 'HouseMailboxes', 220, () => {});
+    for (let i = 0; i < count; i++) {
+      const o = i * 4;
+      mesh.setMatrixAt(i, mtx.compose(at.set(mailboxes[o], mailboxes[o + 1], mailboxes[o + 2]), q.setFromAxisAngle(up, mailboxes[o + 3]), size.set(1, 1, 1)));
+      sites.push({ x: mailboxes[o], z: mailboxes[o + 2], yaw: mailboxes[o + 3] });
+    }
+    // (each knocked over by a car, about its post's foot: main.js makes them knockdowns)
+    group.userData.mailboxes = { mesh, sites };
+  }
+
   if (plates.length) {
     plateMaterial ||= createPlateMaterial();
     const count = plates.length / 6;
@@ -1442,6 +1634,7 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
     const dz = Math.max(cz * STREAM_CELL - pz, 0, pz - (cz + 1) * STREAM_CELL);
     return Math.hypot(dx, dz);
   };
+  const stream = { update: null, built, onPosts: null };
   const build = (key) => {
     const made = buildHouses(cells.get(key), addresses, { quiet: true });
     for (const m of made.children) {
@@ -1453,6 +1646,8 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
     group.add(made);
     made.updateMatrixWorld(true);
     built.set(key, made);
+    // (its curbside mailboxes, knocked over by a car, made solid while it's here: main.js)
+    stream.onPosts?.(made, true);
   };
   const near = (px, pz) => [...cells.keys()].filter((k) => !built.has(k) && distance(k, px, pz) < radius)
     .sort((a, b) => distance(a, px, pz) - distance(b, px, pz));
@@ -1465,8 +1660,10 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
       const d = two ? Math.min(distance(k, px, pz), distance(k, px2, pz2)) : distance(k, px, pz);
       if (d > radius + (TIER.keepBeyond ?? 300)) {
         made.removeFromParent();
+        stream.onPosts?.(made, false);
         // (its meshes' render objects and bindings too: a geometry's dispose leaves them in the renderer)
         made.traverse((o) => {
+          if (o.geometry) dropBuffers([...Object.values(o.geometry.attributes), o.geometry.index, o.instanceMatrix, o.instanceColor]);
           o.geometry?.dispose();
           if (o.isMesh) o.dispatchEvent({ type: 'dispose' });
         });
@@ -1485,7 +1682,8 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
     const next = near(px, pz)[0] ?? (two ? near(px2, pz2)[0] : undefined);
     if (next !== undefined) build(next);
   };
-  group.userData.stream = { update, built };
+  stream.update = update;
+  group.userData.stream = stream;
   console.info(`[houses] ${records.length} houses in ${cells.size} squares, ${built.size} built near the start`);
   return group;
 }

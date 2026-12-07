@@ -25,17 +25,19 @@ function bowlSurface(x, z) {
   if (r >= rOut) return null;
   if (r <= rIn + AISLE_IN) return r <= rIn ? FIELD_Y : WALL_TOP;
   const r1 = rOut - CONCOURSE;
-  if (r >= r1) return RIM_Y;
+  // the concourse, rising (Lamp) to just under the wall's curb where the ground outside stands higher, so it meets the
+  // apron round the stadium level (terrain.js digBowl)
+  if (r >= r1) return RIM_Y + (wallTopAt(Math.atan2(dz, dx)) - 0.4 - RIM_Y) * Math.min(1, (r - r1) / (rOut - 0.6 - r1));
   return WALL_TOP + (SEAT_TOP - WALL_TOP) * (r - rIn - AISLE_IN) / (r1 - rIn - AISLE_IN);
 }
 
-// The outer wall's top along each ray (N + 1 values, the last the first again), relative to the ground around: raised
-// with the hill where the ground outside stands higher than WALL_Y. landmarks.js works it out from the terrain as it
-// builds the wall and hands it here, so what's walked and driven on is the stone that's drawn; WALL_Y until then.
+// The outer wall's top along each ray (N + 1 values, the last the first again), relative to the ground around: a low
+// curb (Lamp), 0.4 m over the concourse or over the apron outside where that stands higher. terrain.js works it out
+// as it smooths the apron and hands it here, before it digs the bowl, so the concourse rises to it; RIM_Y + 0.4 until.
 let wallTops = null;
 function setWallTops(tops) { wallTops = tops; }
 function wallTopAt(angle) {
-  if (!wallTops) return WALL_Y;
+  if (!wallTops) return RIM_Y + 0.4;
   let f = (angle / (Math.PI * 2)) * N;
   f = ((f % N) + N) % N;
   const k = Math.floor(f), a = f - k;
@@ -51,7 +53,21 @@ function carSurface(x, z) {
   if (r >= rOut - 0.6) return wallTopAt(angle);
   const r1 = rOut - CONCOURSE;
   if (r >= r1 - 1 && r < r1) return SEAT_TOP + (RIM_Y - SEAT_TOP) * (r - r1 + 1);
+  // Lamp: off the field the stands' slope runs on down over the field's wall and the walk to the turf, one ramp with no
+  // step to hop off, so a car takes the stands at speed and flies off their top
+  const s0 = rIn + AISLE_IN;
+  if (r < s0) {
+    const m = (SEAT_TOP - WALL_TOP) / (r1 - 1 - s0);
+    return Math.max(FIELD_Y, WALL_TOP + m * (r - s0));
+  }
   return bowlSurface(x, z);
 }
 
-export { STADIUM, N, radiiAt, bowlSurface, carSurface, setWallTops, wallTopAt, FIELD_Y, WALL_TOP, SEAT_TOP, RIM_Y, WALL_Y, AISLE_IN, CONCOURSE };
+// Whether (x, z) is on that ramp: the stands and their run down to the field (where a car climbs the full slope)
+function onStands(x, z) {
+  const dx = x - STADIUM.cx, dz = z - STADIUM.cz, r = Math.hypot(dx, dz);
+  const [rIn, rOut] = radiiAt(Math.atan2(dz, dx));
+  return r > rIn - 4 && r < rOut - CONCOURSE - 1;
+}
+
+export { STADIUM, N, radiiAt, bowlSurface, carSurface, onStands, setWallTops, wallTopAt, FIELD_Y, WALL_TOP, SEAT_TOP, RIM_Y, WALL_Y, AISLE_IN, CONCOURSE };

@@ -244,7 +244,15 @@ class CameraSystem {
         vz = cs * entity.speed + (entity.vz || 0);
       }
       const h = Math.max(0, p.y - surface(p.x, p.z));
-      const tLeft = (vy + Math.sqrt(vy * vy + 19.6 * h)) / 9.8;
+      let tLeft = (vy + Math.sqrt(vy * vy + 19.6 * h)) / 9.8;
+      // Lamp: where the arc really comes down, the ground ahead followed along it (the stadium's stands rising ahead of
+      // a car that left the field land it in a moment, not where flat ground would), so a hop up a slope isn't taken
+      // for a flight and the camera is set beside the one there is
+      if (!launch) {
+        for (let t = 0.05; t < tLeft; t += 0.05) {
+          if (p.y + vy * t - 4.9 * t * t <= surface(p.x + vx * t, p.z + vz * t)) { tLeft = t; break; }
+        }
+      }
       // only the big ones: well over a second still to fly, or a body flung fast and far (it tumbles on past where it
       // first comes down, so the camera's mark is a little farther along)
       const hv = Math.hypot(vx, vz);
@@ -521,6 +529,66 @@ class CameraSystem {
     );
   }
 
+  // The chase view of a rig (a tractor or pickup and its trailer, controllers.js `trailer`): behind the trailer's end,
+  // turned with the trailer (eased: a trailer swinging about shouldn't swing the view as hard), looking up the rig to
+  // the cab; backing up (or about to), higher and further back, looking down at the trailer's end and the ground
+  // behind it, so a dock or a parking spot can be aimed at. The orbit drag and looking back turn it as any chase view.
+  rigChase(entity, dt, back) {
+    const t = entity.trailer, s = t.spec, keys = this.controllerManager.keys || {};
+    const backing = entity.speed < -0.3 || (keys.backward && entity.speed < 0.6);
+    // the view's heading eases after the trailer's (its own swing, unwrapped)
+    let want = t.yaw + this.orbitYawOffset + back;
+    const now = performance.now();
+    if (this._rigYaw === undefined || this._snap || now - (this._rigAt ?? -1e9) > 500) { this._rigYaw = want; this._rigBack = backing ? 1 : 0; }
+    this._rigAt = now;
+    this._rigBack += ((backing ? 1 : 0) - this._rigBack) * (1 - Math.exp(-dt * 1.4));
+    const k = this._rigBack;
+    want = this._rigYaw + Math.atan2(Math.sin(want - this._rigYaw), Math.cos(want - this._rigYaw));
+    this._rigYaw += (want - this._rigYaw) * (1 - Math.exp(-dt * 2.2));
+    const yaw = this._rigYaw, sn = Math.sin(yaw), cs = Math.cos(yaw);
+    // the trailer's end
+    const ex = t.hx + Math.sin(t.yaw) * s.rear, ez = t.hz + Math.cos(t.yaw) * s.rear;
+    const y = entity.position.y;
+    const zoom = this.zoomMultiplier;
+    const dist = (6 + entity.chaseDistance * 0.45 + k * 6) * zoom;
+    // high enough, going forward, to see over the trailer's roof (or its load) to the road and the cab ahead, as the
+    // view over a tall van does; backing up, higher again to look down behind it
+    const over = (s.top ?? 4) + 2.6 + dist * 0.16;
+    const height = (over + k * (3 + s.halfL * 0.25)) * zoom + Math.sin(this.orbitPitchOffset) * dist;
+    let px = ex - sn * dist, pz = ez - cs * dist, py = y + height;
+    // backed up to a wall (a loading dock), the view can't be behind it: it comes in over the trailer's end and up
+    const cm = this.controllerManager;
+    if (cm.solidAt) {
+      const top = y + 4.6;
+      let clear = 1;
+      for (let i = 1; i <= 8; i++) {
+        const f = i / 8;
+        if (cm.solidAt(ex + (px - ex) * f, top + (py - top) * f, ez + (pz - ez) * f)) { clear = (i - 1) / 8; break; }
+      }
+      this._rigClear = clear < (this._rigClear ?? 1) ? clear : (this._rigClear ?? 1) + (clear - (this._rigClear ?? 1)) * (1 - Math.exp(-dt * 2));
+      const c = this._rigClear;
+      if (c < 1) {
+        px = ex + (px - ex) * c - sn * 0; pz = ez + (pz - ez) * c;
+        // (and over the trailer, a little ahead of its end, looking down along the rig)
+        const inward = (1 - c) * s.halfL * 1.1;
+        px += sn * inward; pz += cs * inward;
+        py += (1 - c) * 8;
+      }
+    }
+    this._desiredPos.set(px, Math.max(floorUnder(px, pz, y) + 0.65, py), pz);
+    // looking up the rig (forward) or down at the end of the trailer (backing)
+    // (forward, a point on the road just ahead of the cab; backing, the trailer's end)
+    const fx = entity.position.x + Math.sin(entity.heading) * 6, fz = entity.position.z + Math.cos(entity.heading) * 6;
+    let lx = fx + (ex - fx) * k, lz = fz + (ez - fz) * k;
+    // (with the view brought in over the trailer, it looks on past the cab instead)
+    const blocked = 1 - (this._rigClear ?? 1);
+    if (blocked > 0) {
+      const hx = entity.position.x + Math.sin(entity.heading) * 10, hz = entity.position.z + Math.cos(entity.heading) * 10;
+      lx += (hx - lx) * blocked * (1 - k); lz += (hz - lz) * blocked * (1 - k);
+    }
+    this._desiredLook.set(lx, y + 1.2 * (1 - k) + 0.5, lz);
+  }
+
   update(dt, elapsed) {
     const entity = this.controllerManager.getActiveEntity();
     const desiredPos = this._desiredPos;
@@ -561,7 +629,11 @@ class CameraSystem {
 
     switch (this.activePresetId) {
       case 'chase': {
-        const dist = entity.chaseDistance * this.zoomMultiplier * (1 + Math.min(0.25, this.smoothedSpeed * 0.01));
+        // Lamp: a semi or a pickup towing (trailers.js): the view is of the whole rig, from behind its trailer, and
+        // backing up it rises and pulls back over the trailer's end to show where it's going (rigChase)
+        if (entity.trailer?.placed) { this.rigChase(entity, dt, back); break; }
+        // (back a little further on a car's nitrous, as it pulls away from the view)
+        const dist = entity.chaseDistance * this.zoomMultiplier * (1 + Math.min(0.25, this.smoothedSpeed * 0.01) + (entity.nos?.on || 0) * 0.1);
         const height = entity.chaseHeight * this.zoomMultiplier + Math.sin(this.orbitPitchOffset) * dist * 0.85;
         const horizDist = Math.cos(this.orbitPitchOffset) * dist + speedLag;
 
@@ -611,8 +683,8 @@ class CameraSystem {
           fwdOffset = 1.65;
           eyeY = 1.65;
         } else if (entity.type === 'kayak') {
-          fwdOffset = -0.05;
-          eyeY = 0.98;
+          fwdOffset = entity.boat === 'motorboat' ? -0.25 : -0.05;
+          eyeY = entity.boat === 'motorboat' ? 1.36 : 0.98;
         }
 
         desiredPos.set(

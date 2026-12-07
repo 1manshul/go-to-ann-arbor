@@ -74,7 +74,7 @@ function buildShopSigns(group) {
   if (!count) return { count: 0 };
 
   // painted at half the size where memory is short (every tier but 'full': a phone, a Mac with less memory: device-tier.js)
-  const K = TIER.name === 'full' ? 1 : 0.5;
+  const K = TIER.name === 'full' ? 1 : TIER.name === 'phone' ? 0.3 : 0.5;
   const W = CELL_W * COLS, H = CELL_H * Math.ceil(count / COLS);
   const canvas = document.createElement('canvas');
   canvas.width = W * K;

@@ -197,6 +197,136 @@ before = H.copy()
 H[on] = H[on] + (tsum[on] / wsum[on] - H[on]) * wmax[on]
 print(f'{graded} streets graded: {on.mean() * 100:.1f}% of the grid moved, by {np.percentile(np.abs(H - before)[on], 95):.2f} m at the 95th percentile')
 
+# --- Under a street's own bridge (overpass-data.js, an entry with `rail`: E Stadium Blvd's over S State St and the
+# tracks), the road or railway passing under it at its own grade: the bare-earth model carries the ground across the
+# span at about the deck's height, and the bridge's street is graded to it, a hump 5 to 7 m high where the tracks and
+# State St run under the deck. Along each, its height from the ground well clear of the bridge on either side, straight
+# across under it, its width (a track's bed, a road's with its sidewalks) cut down to that, sloping up to the ground
+# over SHOULDER metres each side (the bridge's abutments stand there: river.js)
+ovp = open(os.path.join(ROOT, 'Web/js/overpass-data.js')).read()
+OVP = [json.loads(l.strip().rstrip(',')) for l in ovp[ovp.index('['):].splitlines()[1:] if l.strip().startswith('{')]
+under_lines = []  # [pts (n x 2), half width of its flat bed]
+for t in GEO.get('rail', {}).get('tracks', []):
+    under_lines.append((np.array(t[0]).reshape(-1, 2), 3.0))
+for r in GEO['roads']:
+    under_lines.append((np.array(r[-1]).reshape(-1, 2), r[1] / 2 + WALK, r[0]))
+
+
+def seg_dist(P, A, B):
+    """distance from points P (n x 2) to the polyline A..B pieces: the least over pieces"""
+    best = np.full(len(P), np.inf)
+    for a, b in zip(A, B):
+        e = b - a
+        l2 = float(e @ e) or 1e-9
+        t = np.clip(((P - a) @ e) / l2, 0, 1)
+        best = np.minimum(best, np.hypot(*(P - a - np.outer(t, e)).T))
+    return best
+
+
+cut_cells = 0
+for o in OVP:
+    if 'rail' not in o:
+        continue
+    bp = np.array(o['pts']).reshape(-1, 2)
+    clear = o['w'] / 2 + 1.5 + 16  # well clear of the deck and its abutments' fill
+    names = set(o['over'])
+    for item in under_lines:
+        pts, half = item[0], item[1]
+        if len(item) > 2 and item[2] not in names:
+            continue
+        if len(item) == 2 and not o['rail']:
+            continue
+        if len(pts) < 2:
+            continue
+        # the line every 2 m, kept where it's within 60 m of the bridge
+        line = []
+        for p_, q_ in zip(pts, pts[1:]):
+            L = float(np.hypot(*(q_ - p_)))
+            n = max(1, int(math.ceil(L / 2)))
+            line += [p_ + (q_ - p_) * (t / n) for t in range(n + 1)]
+        line = np.array(line)
+        d = seg_dist(line, bp[:-1], bp[1:])
+        if d.min() > 2.0:
+            continue  # (it doesn't pass under this bridge)
+        keep = d < 60
+        line, d = line[keep], d[keep]
+        out = d > clear
+        if out.sum() < 2 or out.all():
+            continue
+        run = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
+        hh = bilinear(H, GX0, GZ0, STEP, line[:, 0], line[:, 1])
+        prof = np.interp(run, run[out], hh[out])
+        reach = half + SHOULDER
+        for s in range(len(line) - 1):
+            if d[s] > clear and d[s + 1] > clear:
+                continue
+            p_, q_ = line[s], line[s + 1]
+            c0_ = max(0, int((min(p_[0], q_[0]) - reach - GX0) / STEP))
+            c1_ = min(N - 1, int((max(p_[0], q_[0]) + reach - GX0) / STEP) + 1)
+            r0_ = max(0, int((min(p_[1], q_[1]) - reach - GZ0) / STEP))
+            r1_ = min(N - 1, int((max(p_[1], q_[1]) + reach - GZ0) / STEP) + 1)
+            sx, sz = np.meshgrid(gx[c0_:c1_ + 1], gz[r0_:r1_ + 1])
+            ex, ez = q_ - p_
+            l2 = ex * ex + ez * ez or 1e-9
+            t = np.clip(((sx - p_[0]) * ex + (sz - p_[1]) * ez) / l2, 0, 1)
+            dd = np.hypot(sx - p_[0] - ex * t, sz - p_[1] - ez * t)
+            u = np.clip((dd - half) / SHOULDER, 0, 1)
+            target = prof[s] + (prof[s + 1] - prof[s]) * t + u * 8  # (a steep bank up beside it, the ground's own height its top)
+            sub = H[r0_:r1_ + 1, c0_:c1_ + 1]
+            lower = target < sub
+            cut_cells += int(lower.sum())
+            H[r0_:r1_ + 1, c0_:c1_ + 1] = np.where(lower, target, sub)
+# And between its spans the street runs on fill between retaining walls, the ground at the foot of each wall the grade
+# of the land beside it (the lots and fields there): the model's blurred banks, and the street's own grading out 11 m
+# past its curbs, made slopes 20 m wide up to the deck's edge, which the lots there were draped up like ramps, and the
+# grid's 6 m cells can't step down at a wall without teeth of ground standing out past it. So the land is at its grade
+# under the deck as well (each half at its own side's, the fill drawn as the deck between its walls: terrain.js,
+# river.js), out to 16 m past the middle, easing back to the ground's own by 24 m; each side's grade the ground 22 to
+# 40 m out (its lower third)
+wall_cells = 0
+for o in OVP:
+    if 'rail' not in o:
+        continue
+    bp = np.array(o['pts']).reshape(-1, 2)
+    edge = -1.0
+    run = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(bp, axis=0).T))])
+    for k in range(len(bp) - 1):
+        # (only along the fill: o.fill's 0s; a bridge's own spans stand open over the ground)
+        if not o.get('fill') or o['fill'][k] != 0:
+            continue
+        p_, q_ = bp[k], bp[k + 1]
+        e = q_ - p_
+        L = float(np.hypot(*e)) or 1e-9
+        tx, tz = e / L
+        nx, nz = -tz, tx
+        c0_ = max(0, int((min(p_[0], q_[0]) - 26 - GX0) / STEP))
+        c1_ = min(N - 1, int((max(p_[0], q_[0]) + 26 - GX0) / STEP) + 1)
+        r0_ = max(0, int((min(p_[1], q_[1]) - 26 - GZ0) / STEP))
+        r1_ = min(N - 1, int((max(p_[1], q_[1]) + 26 - GZ0) / STEP) + 1)
+        sx, sz = np.meshgrid(gx[c0_:c1_ + 1], gz[r0_:r1_ + 1])
+        along_ = (sx - p_[0]) * tx + (sz - p_[1]) * tz
+        off = (sx - p_[0]) * nx + (sz - p_[1]) * nz
+        # (only along this piece, and not past the bridge's ends, where its approaches meet the ground)
+        inside = (along_ >= 0) & (along_ <= L)
+        sub = H[r0_:r1_ + 1, c0_:c1_ + 1]
+        for sd in (1, -1):
+            # the side's grade along the piece, every 4 m
+            u = np.linspace(0, L, max(2, int(L / 4) + 1))
+            outs = np.arange(22, 41, 3)
+            gxs = p_[0] + np.outer(u, np.ones_like(outs)) * tx + np.outer(np.ones_like(u), outs) * nx * sd
+            gzs = p_[1] + np.outer(u, np.ones_like(outs)) * tz + np.outer(np.ones_like(u), outs) * nz * sd
+            grade = np.percentile(bilinear(H, GX0, GZ0, STEP, gxs, gzs), 33, axis=1)
+            g_at = np.interp(along_, u, grade)
+            o_ = off * sd
+            wt = np.where((o_ > edge) & inside, np.clip((24 - o_) / 8, 0, 1), 0)
+            target = sub + (g_at - sub) * wt
+            lower = target < sub - 0.05
+            wall_cells += int(lower.sum())
+            sub = np.where(lower, target, sub)
+        H[r0_:r1_ + 1, c0_:c1_ + 1] = sub
+print(f'beside them: {wall_cells} cuts to the grade at the foot of their retaining walls')
+print(f'under the streets\' own bridges: {cut_cells} cuts to the grade of the road or railway under them')
+
 H = np.clip(H, LO, 600)
 cm = np.round(H * 100).astype(np.int64)
 # each sample less the one before it (the grid read row by row), which packs far smaller

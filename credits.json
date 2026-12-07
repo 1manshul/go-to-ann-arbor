@@ -1,212 +1,264 @@
 {
-  "remixOf" : [
+  "remixOf": [
     {
-      "commit" : "99efbab0a38a6010592015469f5d9912ba14b784",
-      "name" : "New York",
-      "starter" : "newyork",
-      "url" : "https://github.com/lampdotdev/newyork"
+      "commit": "99efbab0a38a6010592015469f5d9912ba14b784",
+      "name": "New York",
+      "starter": "newyork",
+      "url": "https://github.com/lampdotdev/newyork"
     },
     {
-      "commit" : "dc896d3d93cd89a281c62ea9ecff6e9dde44e09b",
-      "name" : "Go To Ann Arbor",
-      "url" : "https://github.com/mrubens/go-to-ann-arbor",
-      "wish" : "3DF4E397-D414-4837-8390-3F7946A6D12D"
+      "commit": "dc896d3d93cd89a281c62ea9ecff6e9dde44e09b",
+      "name": "Go To Ann Arbor",
+      "url": "https://github.com/mrubens/go-to-ann-arbor",
+      "wish": "3DF4E397-D414-4837-8390-3F7946A6D12D"
     }
   ],
-  "upstream" : [
+  "upstream": [
     {
-      "author" : "Mr.doob",
-      "commit" : "13dd142b480bcfa01a6b18e36127c87e41cb4d80",
-      "license" : "MIT",
-      "licenseFile" : "Web/LICENSE-slop-newyork",
-      "name" : "Slop New York",
-      "url" : "https://github.com/mrdoob/slop-newyork"
+      "author": "Mr.doob",
+      "commit": "13dd142b480bcfa01a6b18e36127c87e41cb4d80",
+      "license": "MIT",
+      "licenseFile": "Web/LICENSE-slop-newyork",
+      "name": "Slop New York",
+      "url": "https://github.com/mrdoob/slop-newyork"
     },
     {
-      "author" : "OpenStreetMap contributors",
-      "license" : "ODbL-1.0",
-      "name" : "Map data",
-      "url" : "https://www.openstreetmap.org/copyright"
+      "author": "OpenStreetMap contributors",
+      "license": "ODbL-1.0",
+      "name": "Map data",
+      "url": "https://www.openstreetmap.org/copyright"
     },
     {
-      "author" : "City of New York",
-      "license" : "LicenseRef-NYC-Open-Data",
-      "name" : "NYC Open Data",
-      "url" : "https://opendata.cityofnewyork.us/overview/#termsofuse"
+      "author": "Mapzen, USGS",
+      "license": "LicenseRef-USGS-Public-Domain",
+      "name": "Terrain Tiles",
+      "url": "https://registry.opendata.aws/terrain-tiles/"
     },
     {
-      "author" : "Mapzen, USGS",
-      "license" : "LicenseRef-USGS-Public-Domain",
-      "name" : "Terrain Tiles",
-      "url" : "https://registry.opendata.aws/terrain-tiles/"
+      "author": "U.S. Geological Survey",
+      "license": "LicenseRef-US-Government-Public-Domain",
+      "name": "3D Elevation Program (3DEP) 1 m bare-earth elevation model",
+      "url": "https://www.usgs.gov/3d-elevation-program"
     },
     {
-      "author" : "Metropolitan Transportation Authority",
-      "license" : "LicenseRef-NY-Open-Data",
-      "name" : "MTA Subway Entrances and Exits",
-      "url" : "https://data.ny.gov/Transportation/MTA-Subway-Entrances-and-Exits-2024/i9wp-a4ja"
+      "author": "USDA Farm Production and Conservation, via the U.S. Geological Survey's The National Map",
+      "license": "LicenseRef-US-Government-Public-Domain",
+      "name": "National Agriculture Imagery Program (NAIP) aerial photos (tree cover past the city line)",
+      "url": "https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer"
     },
     {
-      "adapted" : false,
-      "author" : "ambientCG (Lennart Demes)",
-      "files" : [
-        "Web/assets/ambientcg/Ground054_1K-JPG_Color.jpg",
-        "Web/assets/ambientcg/Ground054_1K-JPG_NormalGL.jpg",
-        "Web/assets/ambientcg/Ground054_1K-JPG_Roughness.jpg"
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "AAGIS Building Footprints",
+      "url": "https://ckan.a2gov.org/dataset/building-footprints"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "Street Trees",
+      "url": "https://a2gov.org/services/data-catalog"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "2023 Impervious Surfaces",
+      "url": "https://a2maps.a2gov.org/a2arcgis/rest/services/ImperviousSurfaces/MapServer/7"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "Urban Tree Canopy",
+      "url": "https://a2maps.a2gov.org/a2arcgis/rest/services/NaturalFeatures/MapServer/10"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "Streetlights",
+      "url": "https://a2gov.org/services/data-catalog"
+    },
+    {
+      "author": "National Weather Service (NOAA)",
+      "license": "LicenseRef-US-Government-Public-Domain",
+      "name": "Current weather at Ann Arbor Municipal Airport (KARB)",
+      "url": "https://www.weather.gov/documentation/services-web-api"
+    },
+    {
+      "author": "Ann Arbor Area Transportation Authority (TheRide)",
+      "license": "None",
+      "name": "TheRide GTFS timetable",
+      "url": "https://www.theride.org/business/software-developers"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "Road Centerlines (speed limits)",
+      "url": "https://a2maps.a2gov.org/a2arcgis/rest/services/RoadsSpeedlimitCrash/MapServer/1"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "City of Ann Arbor, Non-Motorized Routes",
+      "url": "https://ckan.a2gov.org/dataset/de971a58-43e3-40f9-b8e0-ee3e77afd711"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "Fire Hydrants",
+      "url": "https://ckan.a2gov.org/dataset/fire-hydrants"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "Park Amenities",
+      "url": "https://ckan.a2gov.org/dataset/park-amenities"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "Address Points",
+      "url": "https://ckan.a2gov.org/dataset/address-points"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "City Boundary",
+      "url": "https://ckan.a2gov.org/dataset/c5d51794-60bb-478e-8cef-da420869d98d"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "Land Use",
+      "url": "https://ckan.a2gov.org/dataset/land-use"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "Historic Districts",
+      "url": "https://ckan.a2gov.org/dataset/historic-districts"
+    },
+    {
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "Neighborhoods",
+      "url": "https://ckan.a2gov.org/dataset/neighborhoods"
+    },
+    {
+      "author": "U.S. Geological Survey",
+      "license": "LicenseRef-US-Government-Public-Domain",
+      "name": "Huron River at Ann Arbor gauge (04174500), live flow",
+      "url": "https://waterdata.usgs.gov/monitoring-location/04174500/"
+    },
+    {
+      "author": "Amtrak (National Railroad Passenger Corporation)",
+      "license": "None",
+      "name": "Amtrak GTFS timetable (Wolverine stops at Ann Arbor)",
+      "url": "https://content.amtrak.com/content/gtfs/GTFS.zip"
+    },
+    {
+      "adapted": false,
+      "author": "ambientCG (Lennart Demes)",
+      "files": [
+        "Web/assets/ambientcg/Ground054_1K-JPG_Color.jpg"
       ],
-      "license" : "CC0-1.0",
-      "name" : "ambientCG materials",
-      "url" : "https://ambientcg.com"
+      "license": "CC0-1.0",
+      "name": "ambientCG materials",
+      "url": "https://ambientcg.com"
     },
     {
-      "author" : "U.S. Geological Survey",
-      "license" : "LicenseRef-US-Government-Public-Domain",
-      "name" : "3D Elevation Program (3DEP) 1 m bare-earth elevation model",
-      "url" : "https://www.usgs.gov/3d-elevation-program"
+      "author": "Michigan EGLE (MPART)",
+      "name": "Huron River PFAS surface water sampling",
+      "license": "None",
+      "url": "https://services1.arcgis.com/FNjlrOFR0aGJ71Tg/ArcGIS/rest/services/Tribar_Release_Surface_Water_PFAS_Sampling_Results/FeatureServer/0"
     },
     {
-      "author" : "USDA Farm Production and Conservation, via the U.S. Geological Survey's The National Map",
-      "license" : "LicenseRef-US-Government-Public-Domain",
-      "name" : "National Agriculture Imagery Program (NAIP) aerial photos (tree cover past the city line)",
-      "url" : "https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer"
+      "author": "Ann Arbor Area Transportation Authority (TheRide)",
+      "name": "TheRide GTFS-realtime vehicle positions",
+      "url": "https://rt.theride.org/gtfsrt/vehicles",
+      "live": true
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "AAGIS Building Footprints",
-      "url" : "https://ckan.a2gov.org/dataset/building-footprints"
+      "author": "University of Michigan Logistics, Transportation & Parking",
+      "name": "University of Michigan Blue Buses GTFS timetable",
+      "url": "https://webapps.fo.umich.edu/transit_uploads/google_transit.zip",
+      "live": true
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "Street Trees",
-      "url" : "https://a2gov.org/services/data-catalog"
+      "author": "City of Ann Arbor",
+      "name": "Downtown Street Closures",
+      "license": "None",
+      "url": "https://services2.arcgis.com/cenCPuKxOZuq6BCE/arcgis/rest/services/Downtown_Street_Closures_2026/FeatureServer/0"
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "2023 Impervious Surfaces",
-      "url" : "https://a2maps.a2gov.org/a2arcgis/rest/services/ImperviousSurfaces/MapServer/7"
+      "author": "Michigan Department of Transportation",
+      "name": "MiDrive construction and closures",
+      "url": "https://mdotjboss.state.mi.us/MiDrive/map",
+      "live": true
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "Urban Tree Canopy",
-      "url" : "https://a2maps.a2gov.org/a2arcgis/rest/services/NaturalFeatures/MapServer/10"
+      "author": "The OpenSky Network",
+      "name": "OpenSky Network live aircraft states",
+      "url": "https://opensky-network.org",
+      "live": true
     },
     {
-      "author" : "National Weather Service (NOAA)",
-      "license" : "LicenseRef-US-Government-Public-Domain",
-      "name" : "Current weather at Ann Arbor Municipal Airport (KARB)",
-      "url" : "https://www.weather.gov/documentation/services-web-api"
+      "author": "Bird Rides (Spin)",
+      "license": "LicenseRef-Bird-GBFS-Data-License",
+      "name": "Ann Arbor scooter locations (GBFS)",
+      "url": "https://gbfs.spin.pm/api/gbfs/v2_3/ann_arbor/gbfs"
     },
     {
-      "author" : "Ann Arbor Area Transportation Authority (TheRide)",
-      "license" : "None",
-      "name" : "TheRide GTFS timetable",
-      "url" : "https://www.theride.org/business/software-developers"
+      "author": "Open-Meteo.com",
+      "license": "CC-BY-4.0",
+      "name": "Snow depth (Open-Meteo)",
+      "url": "https://open-meteo.com"
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "Road Centerlines (speed limits)",
-      "url" : "https://a2maps.a2gov.org/a2arcgis/rest/services/RoadsSpeedlimitCrash/MapServer/1"
+      "author": "City of Ann Arbor",
+      "name": "Traffic Calming projects (speed humps and tables)",
+      "url": "https://utility.arcgis.com/usrsvcs/servers/5d29541475ba4a0496df05d767032ef6/rest/services/TrafficCalming/FeatureServer/0",
+      "live": true
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "City of Ann Arbor, Non-Motorized Routes",
-      "url" : "https://ckan.a2gov.org/dataset/de971a58-43e3-40f9-b8e0-ee3e77afd711"
+      "author": "City of Ann Arbor",
+      "name": "Trash and recycling collection routes",
+      "url": "https://a2maps.a2gov.org/a2arcgis/rest/services/CollectionRoutes/FeatureServer/27",
+      "live": true
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "Fire Hydrants",
-      "url" : "https://ckan.a2gov.org/dataset/fire-hydrants"
+      "author": "City of Ann Arbor",
+      "name": "Champion Trees",
+      "url": "https://www.arcgis.com/home/item.html?id=433acf4ca81a4230a6653a6158e2a8bd",
+      "live": true
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "Park Amenities",
-      "url" : "https://ckan.a2gov.org/dataset/park-amenities"
+      "author": "Mapillary contributors",
+      "license": "CC-BY-SA-4.0",
+      "name": "Mapillary street photos (how each house and storefront looks)",
+      "url": "https://www.mapillary.com"
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "Address Points",
-      "url" : "https://ckan.a2gov.org/dataset/address-points"
+      "author": "City of Ann Arbor",
+      "license": "None",
+      "name": "Parcels with the assessor's year built and stories",
+      "url": "https://a2maps.a2gov.org/a2arcgis/rest/services/WaterServiceLeadMaterialAll/MapServer/3"
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "City Boundary",
-      "url" : "https://ckan.a2gov.org/dataset/c5d51794-60bb-478e-8cef-da420869d98d"
+      "author": "City of Ann Arbor, via SeeClickFix",
+      "license": "None",
+      "name": "Open pothole reports",
+      "url": "https://seeclickfix.com/ann-arbor"
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "Land Use",
-      "url" : "https://ckan.a2gov.org/dataset/land-use"
+      "author": "Open Facades",
+      "license": "None",
+      "name": "Houses drafted from street photos"
     },
     {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "Historic Districts",
-      "url" : "https://ckan.a2gov.org/dataset/historic-districts"
-    },
-    {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "Neighborhoods",
-      "url" : "https://ckan.a2gov.org/dataset/neighborhoods"
-    },
-    {
-      "author" : "U.S. Geological Survey",
-      "license" : "LicenseRef-US-Government-Public-Domain",
-      "name" : "Huron River at Ann Arbor gauge (04174500), live flow",
-      "url" : "https://waterdata.usgs.gov/monitoring-location/04174500/"
-    },
-    {
-      "author" : "Amtrak (National Railroad Passenger Corporation)",
-      "license" : "None",
-      "name" : "Amtrak GTFS timetable (Wolverine stops at Ann Arbor)",
-      "url" : "https://content.amtrak.com/content/gtfs/GTFS.zip"
-    },
-    {
-      "author" : "Michigan EGLE (MPART)",
-      "license" : "None",
-      "name" : "Huron River PFAS surface water sampling"
-    },
-    {
-      "author" : "Ann Arbor Area Transportation Authority (TheRide)",
-      "name" : "TheRide GTFS-realtime vehicle positions",
-      "url" : "https://rt.theride.org/gtfsrt/vehicles"
-    },
-    {
-      "author" : "University of Michigan Logistics, Transportation & Parking",
-      "name" : "University of Michigan Blue Buses GTFS timetable",
-      "url" : "https://webapps.fo.umich.edu/transit_uploads/google_transit.zip"
-    },
-    {
-      "author" : "City of Ann Arbor",
-      "license" : "None",
-      "name" : "Downtown Street Closures"
-    },
-    {
-      "author" : "Michigan Department of Transportation",
-      "name" : "MiDrive construction and closures",
-      "url" : "https://mdotjboss.state.mi.us/MiDrive/map"
-    },
-    {
-      "author" : "The OpenSky Network",
-      "name" : "OpenSky Network live aircraft states",
-      "url" : "https://opensky-network.org"
-    },
-    {
-      "author" : "Bird Rides (Spin)",
-      "license" : "LicenseRef-Bird-GBFS-Data-License",
-      "name" : "Ann Arbor scooter locations (GBFS)",
-      "url" : "https://gbfs.spin.pm/api/gbfs/v2_3/ann_arbor/gbfs"
+      "author": "Olaf Frohn (d3-celestial), from the Yale Bright Star Catalogue",
+      "license": "BSD-3-Clause",
+      "licenseFile": "Web/LICENSE-d3-celestial",
+      "name": "Star catalogue",
+      "url": "https://github.com/ofrohn/d3-celestial"
     }
   ]
 }

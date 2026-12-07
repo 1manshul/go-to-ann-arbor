@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { phoneCanvas } from './device-tier.js';
 import { Fn, smoothstep, mix, float, texture, attribute } from 'three/tsl';
 import { cityUniforms } from './tsl-materials.js';
 import { builder, groundOf } from './campus-landmarks.js';
@@ -30,7 +31,7 @@ function signTexture(w, h, draw) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   draw(c.getContext('2d'), w, h);
-  const tex = new THREE.CanvasTexture(c);
+  const tex = new THREE.CanvasTexture(phoneCanvas(c)); // (half its size on a phone)
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   return tex;

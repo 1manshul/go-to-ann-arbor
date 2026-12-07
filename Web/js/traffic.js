@@ -1,6 +1,6 @@
 import { TIER, XBOX } from './device-tier.js';
 import * as THREE from 'three/webgpu';
-import { buildRoadNetwork } from './road-network.js';
+import { buildRoadNetwork, CROSSWALK } from './road-network.js';
 import { planClosures } from './road-work.js';
 import { log } from '../lamp-game.js';
 import { createPedestrianSystem } from './pedestrian-system.js';
@@ -36,6 +36,10 @@ import { corridorsOf } from './safety-corridors.js';
 import { loadTheRide, createSchedule, createStopSigns, fetchTheRideLive } from './theride.js';
 import { createTrailRides } from './b2b-riders.js';
 import { b2bTop } from './b2b-trail.js';
+import { decoOf, createCarDecor } from './holidays.js';
+import { rackOf, bikeHexOf, createCarBikes } from './car-bikes.js';
+import { TRACTOR, TRAILERS, PICKUP_HITCH, towStep, towStraight, createRigDrawer, paintFor, rgbOf } from './trailers.js';
+import { findMidblockCrossings, pressMid, midState, jayCrossing, dropJays } from './midblock-crossings.js';
 
 // Cars and buses follow the road graph, obey signals, yield at crossings and react to collisions.
 // Vehicles replenish around the player; pedestrian-system.js manages the nearby walking population.
@@ -58,13 +62,36 @@ const NUM_BUSES = Math.round(16 * Math.max(0.75, TIER.traffic)); // Lamp: TheRid
 // as fast at walking pace, 2.5 times as fast in a panic).
 const CAR_DRIVER = { a: 2.0, b: 3.0, T: 1.2, s0: 2.0, aLat: 3.5, bMax: 8, grip: 8, lock: 0.6, steerRate: 0.3 };
 const BUS_DRIVER = { a: 1.1, b: 2.5, T: 1.5, s0: 2.5, aLat: 2.0, bMax: 6, grip: 5, lock: 0.9, steerRate: 0.3 };
+// Lamp: a semi's driver (slow to pull away with 80,000 lb behind, a long gap kept, gentle in bends) and a pickup towing's
+const TRUCK_DRIVER = { a: 0.75, b: 2.2, T: 1.8, s0: 3.5, aLat: 1.6, bMax: 5.5, grip: 5, lock: 0.7, steerRate: 0.3 };
+const TOW_DRIVER = { a: 1.4, b: 2.6, T: 1.5, s0: 2.5, aLat: 2.4, bMax: 7, grip: 7, lock: 0.6, steerRate: 0.3 };
+// Lamp: how far a tow vehicle's trailer reaches behind its own back end (spacing: `tail`), the tow vehicle's hitch from
+// its middle, and how far its trailer's axle may run off the path its tow vehicle drove (it cuts in on a turn, but a
+// driver swings wide enough that it never crosses the corner's curb by much)
+const tailOf = (kind, trailer) => (kind === 'semi' ? -TRACTOR.kingpin : -PICKUP_HITCH) - TRAILERS[trailer].rear - CAR_KINDS[kind].half;
+const OFFTRACK = { semi: 1.1, pickup: 0.6 };
 // Lamp: how busy each street class is, from the freeway and main roads (busiest) to residential streets and alleys
 const CLASS_TRAFFIC = [1, 1, 0.8, 0.55, 0.22, 0.5, 0.08];
 const LOOKAHEAD = 70; // metres a driver looks ahead for vehicles, stop lines and signals
-// Dodging the player (see react): seconds before the player would hit it that a driver notices, and the least it keeps
-// up its manoeuvre once it reacts
-const AVOID_NOTICE = 1.8;
-const AVOID_HOLD = 1.2;
+// Dodging the player (see react): seconds ahead a driver sees a collision coming, the clearance it wants (m), how long
+// it keeps up its manoeuvre after the danger has passed (s), the time step it judges the player's course at (s), how
+// far across it will swerve at once (m), how much nearer the other way out must be to change its mind (m), the fastest
+// it expects the player to keep turning (rad/s), and how hard it brakes while swerving round a player coming at it (m/s²:
+// more takes the speed it steers with)
+const AVOID_NOTICE = 2.2;
+const AVOID_MARGIN = 0.5;
+const AVOID_HOLD = 1.0;
+const AVOID_STEP = 0.1;
+const AVOID_REACH = 3.6;
+const AVOID_SWITCH = 1.0;
+const AVOID_TURN = 1.2;
+const AVOID_BRAKE = 1.5;
+// Crashes: the change of velocity (m/s) beyond which a hit driver stops and gathers itself, hazards on, for 4 to 7 s
+// (less is a nudge it drives on from); and the tires' grip stopping a car shoved sideways (m/s²) or spun (rad/s²)
+const CRASH_SPEED = 2;
+const SLIDE_FRICTION = 7.5;
+const SPIN_FRICTION = 6;
+const SHOVE_REACH = 6; // m: the furthest a knock carries a vehicle off its path
 
 // Car body kinds (BODY_SPECS keys) in street & highway traffic: half-length for spacing, half-width & axle for the
 // path, collision half-length & mass, and the engine voice (audio-sources.js)
@@ -76,18 +103,26 @@ const CAR_KINDS = {
   pickup: { half: 2.86, halfWidth: 0.96, axle: 1.92, halfL: 2.78, mass: 2400, engine: 'suv' },
   van: { half: 2.96, halfWidth: 0.95, axle: 1.8, halfL: 2.88, mass: 2700, engine: 'suv' },
   sports: { half: 2.25, halfWidth: 0.9, axle: 1.36, halfL: 2.18, mass: 1450, engine: 'sedan' },
+  // the rare ones (cars.js): the muscle coupe's big V8 heard deep, as the SUVs' are
+  muscle: { half: 2.42, halfWidth: 0.93, axle: 1.42, halfL: 2.4, mass: 1600, engine: 'suv' },
+  supercar: { half: 2.28, halfWidth: 0.98, axle: 1.33, halfL: 2.27, mass: 1500, engine: 'sedan' },
+  roadster: { half: 2.0, halfWidth: 0.86, axle: 1.18, halfL: 1.98, mass: 1050, engine: 'sedan' },
+  coupe: { half: 2.12, halfWidth: 0.9, axle: 1.32, halfL: 2.12, mass: 1450, engine: 'sedan' },
+  gt: { half: 2.47, halfWidth: 0.96, axle: 1.5, halfL: 2.45, mass: 1800, engine: 'suv' },
   // the electric cars (cars.js): their tyres heard, no engine's note
-  tesla: { half: 2.25, halfWidth: 0.92, axle: 1.4, halfL: 2.2, mass: 1850, engine: 'electric' },
-  ioniq: { half: 2.33, halfWidth: 0.94, axle: 1.5, halfL: 2.26, mass: 2100, engine: 'electric' },
-  r1s: { half: 2.3, halfWidth: 0.94, axle: 1.5, halfL: 2.22, mass: 2700, engine: 'electric' },
-  r1t: { half: 2.72, halfWidth: 0.96, axle: 1.72, halfL: 2.64, mass: 3000, engine: 'electric' },
-  cybertruck: { half: 2.86, halfWidth: 1.0, axle: 1.92, halfL: 2.8, mass: 3100, engine: 'electric' },
+  evsedan: { half: 2.25, halfWidth: 0.92, axle: 1.4, halfL: 2.2, mass: 1850, engine: 'electric' },
+  evhatch: { half: 2.33, halfWidth: 0.94, axle: 1.5, halfL: 2.26, mass: 2100, engine: 'electric' },
+  evsuv: { half: 2.3, halfWidth: 0.94, axle: 1.5, halfL: 2.22, mass: 2700, engine: 'electric' },
+  evpickup: { half: 2.72, halfWidth: 0.96, axle: 1.72, halfL: 2.64, mass: 3000, engine: 'electric' },
+  wedgetruck: { half: 2.86, halfWidth: 1.0, axle: 1.92, halfL: 2.8, mass: 3100, engine: 'electric' },
+  // Lamp: a semi's tractor (trailers.js), its trailer behind it (`tail`, `trailer`): the trucks' diesel
+  semi: { half: 3.5, halfWidth: 1.28, axle: 2.48, halfL: 3.5, mass: 23000, engine: 'truck', rig: true },
   // motorcycles (motorcycles.js), in town traffic only
   ...Object.fromEntries(Object.values(MOTO_SPECS).map((m) =>
     [m.name, { half: m.half, halfWidth: m.halfWidth, axle: m.axle, halfL: m.halfL, mass: m.mass, engine: m.quiet ? 'cyclist' : 'moto', moto: true, curb: !!m.quiet }]))
 };
 // A car kind's shape: a car's body or a motorcycle
-const specOf = (kind) => BODY_SPECS[kind] || MOTO_SPECS[kind];
+const specOf = (kind) => BODY_SPECS[kind] || MOTO_SPECS[kind] || (kind === 'semi' ? TRACTOR : undefined);
 const MOTO_KINDS = Object.keys(MOTO_SPECS).filter((k) => !MOTO_SPECS[k].quiet);
 // bicycles, e-scooters and hoverboards: at the curb side of the lane, where cars pass them
 const CURB_KINDS = Object.keys(MOTO_SPECS).filter((k) => MOTO_SPECS[k].quiet);
@@ -141,6 +176,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const collisionEvent = { a: null, b: null, kind: 'vehicle', x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, speed: 0 };
 
   let playerStruck = null;
+  // (Lamp: told of a car hitting one of the traffic's hard: main.js wrecks it)
+  let hardHit = null;
+  function setHardHitListener(listener) { hardHit = typeof listener === 'function' ? listener : null; }
+  // (and of a boat knocked off a rig's trailer: main.js sets it down)
+  let boatOff = null;
+  function setBoatOffListener(listener) { boatOff = typeof listener === 'function' ? listener : null; }
+  // (a car has to hit the player's bike harder than someone on foot to throw them: about 12 mph, not 8)
+  const CYCLIST_STRUCK = 5.5;
   function setPlayerStruckListener(listener) { playerStruck = listener; }
   function setCollisionListener(listener) {
     collisionListener = typeof listener === 'function' ? listener : null;
@@ -212,7 +255,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       move: null, out: 0, conn: null, cs: 0, trail: null, commit: null, claimed: false, yielding: false, yieldAt: 0,
       wait: 0, laneTimer: Math.random() * 0.5,
       dl: 0, dlv: 0, blink: 0, blinkPhase: Math.random() * 0.8,
-      evade: 0, alarm: 0, panicUntil: 0, panicAcc: 0, reaction: 0.6 + Math.random() * 0.4, bold: Math.random() < 1 / 7,
+      evade: 0, evadeSide: 0, alarm: 0, panic: false, panicAcc: 0, lastDanger: -Infinity, warning: false, shaken: 0, reaction: 0.6 + Math.random() * 0.4, bold: Math.random() < 1 / 7,
       x: 0, z: 0, prevX: 0, prevZ: 0, tx: 0, tz: 1, nose: 0, yaw: 0, yawRate: 0, steer: 0, delta: 0,
       pitch: 0, roll: 0, pitchVel: 0, rollVel: 0, vx: 0, vz: 0, yawOffset: 0, yawVel: 0, impactTime: 0,
       pAhead: Infinity, pRight: 0, pSpeed: 0, wheelSpin: Math.random() * Math.PI * 2
@@ -231,12 +274,12 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const policeWhite = new THREE.Color(0xf6f9fc);
   const policeBlack = new THREE.Color(0x0b0c0f);
   const policeNavy = new THREE.Color(0x131c3a);
-  // Of every 20 cars: 6 sedans (Priuses, Civics, Camrys, the odd old Volvo), 5 SUVs and crossovers (Subarus, RAV4s,
+  // Of every 20 cars: 6 sedans (hybrids, compacts, the odd old wagon), 5 SUVs and crossovers (wagons, small crossovers,
   // CR-Vs), 2 minivans, 3 pickups and a van; no cabs. Every 20th sedan is a sports car. Colours in annArborCar().
-  // Lamp: and electric ones, Ann Arbor having plenty: of every 20, two Teslas, an Ioniq 5 and, now and then, a
-  // Cybertruck (every 6th of the Teslas' slots), the electric SUV (every 8th SUV) and pickup (every 8th pickup)
-  const FLEET_MIX = ['sedan', 'tesla', 'van', 'sedan', 'suv', 'sedan', 'ioniq', 'minivan', 'suv', 'pickup',
-    'sedan', 'pickup', 'suv', 'pickup', 'suv', 'tesla', 'minivan', 'sedan', 'suv', 'sedan'];
+  // Lamp: and electric ones, Ann Arbor having plenty: of every 20, two electric sedans, an electric hatchback and, now and
+  // then, a wedge truck (every 6th of the sedans' slots), the electric SUV (every 8th SUV) and pickup (every 8th pickup)
+  const FLEET_MIX = ['sedan', 'evsedan', 'van', 'sedan', 'suv', 'sedan', 'evhatch', 'minivan', 'suv', 'pickup',
+    'sedan', 'pickup', 'suv', 'pickup', 'suv', 'evsedan', 'minivan', 'sedan', 'suv', 'sedan'];
 
   const cars = [];
   const counts = Object.fromEntries(Object.keys(CAR_KINDS).map((kind) => [kind, 0]));
@@ -257,19 +300,29 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const curb = !isPolice && !freewayCar && (i % 10 === 7 || extraEbike);
     const moto = curb || (!isPolice && (freewayCar ? i % 14 === 5 : i % 10 === 3));
     let bodyType;
-    // Lamp: AAPD's patrol cars are Ford Police Interceptor Utilities in dark navy (and an electric one, black and
+    // Lamp: semis: one in 35 of the town's cars (on the main roads only: spawnVehicle, chooseMove), one in five of the
+    // freeways'
+    const semi = !isPolice && !moto && (freewayCar ? i % 5 === 2 : i % 35 === 17);
+    // Lamp: AAPD's patrol cars are police utility SUVs in dark navy (and an electric one, black and
     // white): every cruiser an SUV
     if (isPolice) bodyType = 'suv';
+    else if (semi) bodyType = 'semi';
     else if (extraEbike) bodyType = 'ebike';
     else if (curb) bodyType = CURB_KINDS[Math.floor(i / 10) % CURB_KINDS.length];
     else if (moto) bodyType = MOTO_KINDS[Math.floor(i / 10) % MOTO_KINDS.length];
     else {
-      bodyType = FLEET_MIX[carSlot++ % FLEET_MIX.length];
+      const slot = carSlot++;
+      bodyType = FLEET_MIX[slot % FLEET_MIX.length];
       const k = baseCount[bodyType] = (baseCount[bodyType] ?? -1) + 1;
-      if (bodyType === 'sedan' && k % 20 === 9) bodyType = 'sports';
-      else if (bodyType === 'tesla' && k % 6 === 4) bodyType = 'cybertruck';
-      else if (bodyType === 'suv' && k % 8 === 3) bodyType = 'r1s';
-      else if (bodyType === 'pickup' && k % 8 === 2) bodyType = 'r1t';
+      // the rare ones, met now and then: one car in 10 of the town's (a fleet of a hundred or so has two or three of each),
+      // a muscle coupe, a roadster, a supercar and a grand tourer by turns; and of the sedans, one in 20 a sports car and
+      // one in 7 a hot hatch
+      if (slot % 10 === 5) bodyType = ['muscle', 'roadster', 'supercar', 'gt'][Math.floor(slot / 10) % 4];
+      else if (bodyType === 'sedan' && k % 20 === 9) bodyType = 'sports';
+      else if (bodyType === 'sedan' && k % 7 === 3) bodyType = 'coupe';
+      else if (bodyType === 'evsedan' && k % 6 === 4) bodyType = 'wedgetruck';
+      else if (bodyType === 'suv' && k % 8 === 3) bodyType = 'evsuv';
+      else if (bodyType === 'pickup' && k % 8 === 2) bodyType = 'evpickup';
     }
 
     // Lamp: the first van is an ambulance, plain white with a red band, no names (ambulanceRuns)
@@ -279,6 +332,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (ambulance) {
       col = policeWhite;
       style = carStyleCode({ livery: 5, metallic: 0, trim: 2, wheel: 3, plate: i });
+    } else if (bodyType === 'semi') {
+      col = new THREE.Color(paintFor('tractor', i * 3 + 1));
+      style = 0;
     } else if (moto) {
       const paints = MOTO_SPECS[bodyType].paints;
       col = new THREE.Color(paints[(i * 7 + 3) % paints.length]);
@@ -298,14 +354,29 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     counts[bodyType]++;
 
     const kind = CAR_KINDS[bodyType];
-    const car = createVehicle(false, kind.half, kind.halfWidth, kind.axle, CAR_DRIVER, 10 + (i % 5) * 0.9);
+    // Lamp: every fourth pickup tows: a boat, or an enclosed cargo trailer; a semi pulls a box trailer, one in four a
+    // flatbed of lumber
+    const trailer = bodyType === 'semi' ? (i % 4 === 1 ? 'flatbed' : 'van')
+      : bodyType === 'pickup' && counts.pickup % 4 === 1 ? (counts.pickup % 8 === 1 ? 'boat' : 'cargo') : null;
+    const car = createVehicle(false, kind.half, kind.halfWidth, kind.axle, bodyType === 'semi' ? TRUCK_DRIVER : trailer ? TOW_DRIVER : CAR_DRIVER,
+      (bodyType === 'semi' ? 9 : trailer ? 9.5 : 10) + (i % 5) * 0.9);
+    if (trailer) {
+      car.trailer = trailer;
+      car.tail = tailOf(bodyType, trailer);
+      car.tr = { yaw: 0, ax: 0, az: 0, hx: 0, hz: 0 };
+      car.trailerPaint = rgbOf(paintFor(trailer, i * 5 + 2));
+      car.big = bodyType === 'semi';
+    }
     // paint as float32 values, so renderCar() can tell whether an instance slot's paint changes by comparing
     const paint = [Math.fround(col.r), Math.fround(col.g), Math.fround(col.b)];
     // Lamp: a cruiser (`cruiser`) mostly drives as everyone does, its bar dark; now and then it goes on a call for a
     // minute or two (`isPolice`: lights and siren, through the reds), a few minutes apart (policeCalls)
     Object.assign(car, { isPolice: false, cruiser: isPolice, nextCall: isPolice ? 60 + Math.random() * 240 : 0, callUntil: 0,
       trap, ambulance, nextRun: ambulance ? 90 + Math.random() * 180 : 0, pullUntil: 0, pullOff: 0, rank: 0,
-      bodyType, paint, style, halfL: kind.halfL, mass: kind.mass, engine: kind.engine, moto, curb, freewayCar, fwRank: 0 });
+      bodyType, paint, style, halfL: kind.halfL, mass: kind.mass, engine: kind.engine, moto, curb, freewayCar, fwRank: 0,
+      deco: isPolice || ambulance || moto || curb ? 0 : decoOf(bodyType, (i * 0.618034 + 0.37) % 1),
+      // (a bike on a roof rack or a hitch rack behind: car-bikes.js)
+      rack: isPolice || ambulance || moto || curb ? 0 : rackOf(bodyType, (i * 0.414214 + 0.11) % 1), bikeHex: bikeHexOf((i * 0.7548 + 0.2) % 1), bike: true });
     if (isPolice && (style & 7) === 6) car.engine = 'electric';
     if (curb) car.curbSpeed = MOTO_SPECS[bodyType].curbSpeed * (0.85 + (i % 7) * 0.05);
     cars.push(car);
@@ -341,6 +412,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // turn signals, livery (1 = NYPD).
   const bodies = {};
   for (const kind of Object.keys(CAR_KINDS)) {
+    if (CAR_KINDS[kind].rig) continue; // (Lamp: the semis' tractors are drawn by rigDrawer, below)
     const n = Math.max(1, counts[kind]);
     if (CAR_KINDS[kind].moto) {
       const spec = MOTO_SPECS[kind];
@@ -368,6 +440,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     };
   }
   const bodyMeshes = Object.values(bodies).flatMap((b) => [b.near, b.far]);
+  // Lamp: the semis' tractors and every trailer (trailers.js)
+  const rigCount = (k) => cars.filter((c) => c.trailer === k).length;
+  const decor = createCarDecor(group, 60); // Christmas trees and antlers, in their weeks (holidays.js)
+  const carBikes = createCarBikes(group, 40); // bikes on racks (car-bikes.js)
+  const rigDrawer = createRigDrawer(group, { tractor: counts.semi, van: rigCount('van'), flatbed: rigCount('flatbed'), boat: rigCount('boat'), boattrailer: rigCount('boat'), cargo: rigCount('cargo') });
 
   // The people on the bikes and scooters: the town's pedestrians (pedestrians.js), each dressed their own way, posed
   // on the bike while near enough to see them; and the helmets on their heads, in the body meshes' instancing
@@ -512,6 +589,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // =========================================================================
   // 3. PEDESTRIAN SYSTEM
   // =========================================================================
+  const playerTrailer = { active: false, entity: null, x: 0, z: 0, vx: 0, vz: 0, fx: 0, fz: 1, halfW: 1, halfL: 4, mode: 'car', who: 0 };
   const player = { active: false, entity: null, x: 0, z: 0, vx: 0, vz: 0, fx: 0, fz: 1,
     halfW: 0.86, halfL: 2.18, who: 0 };
   // Lamp: in split screen, player 2 (split-screen.js) the same way: run into by traffic and knocking people down. Drivers
@@ -522,7 +600,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const nearFreeways = []; // Lamp: the freeway's links among them, where new cars go more often (see spawnVehicle)
   const nearSignals = [];
   const pedestrianSystem = createPedestrianSystem(network, {
-    player, player2, nearEdges, nearSignals, mayCross, walkOn, walkPhase, visible, nearView
+    player, player2, nearEdges, nearSignals, mayCross, mayJaywalk, walkOn, walkPhase,
+    jayCrossingAt: (e, x, z) => jayCrossing(e, x, z, clock), visible, nearView
   });
   group.add(...pedestrianSystem.meshes);
 
@@ -671,7 +750,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         const side = straddle(v);
         if (side) occupy(e.occ[v.lane + side], v, v.s);
         if (v.commit === e.to) claim(v);
-        if (v.s < v.half) touchNode(e.from).crossing[e.outSide]++; // its tail still over the crosswalk behind it
+        if (v.s < v.half + (v.tail || 0)) touchNode(e.from).crossing[e.outSide]++; // its tail still over the crosswalk behind it
+        // Lamp: a trailer still on the road it came off, and across the junction between: queued behind there, and the
+        // junction held for it
+        const b = v.backEdge;
+        if (b && v.trail && v.s - v.half - v.tail < 0) {
+          occupy(b.occ[v.backLane], v, b.len + v.trail.len + v.s);
+          if (v.s - v.half - v.tail < -0.5) { touchNode(b.to).box[b.axisIndex]++; touchNode(e.from).crossing[e.outSide]++; }
+        } else if (b) v.backEdge = null;
       } else {
         claim(v);
         occupy(e.occ[v.lane], v, e.len + v.cs); // until it is out of the intersection, still ahead of those behind it
@@ -915,7 +1001,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (v.chase) return 0; // (the cruiser after the player doesn't queue: the cars ahead pull over for its siren)
     const o = ahead(list, s, v);
     if (!o) return 0;
-    const gap = o.s - o.v.half - s - v.half;
+    const gap = o.s - o.v.half - (o.v.tail || 0) - s - v.half; // (Lamp: behind a trailer, from its back)
     if (gap > LOOKAHEAD) return 0;
     if (gap < v.gap) {
       v.gap = gap;
@@ -955,10 +1041,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     let total = 0;
     for (let k = 0; k < e.moves.length; k++) {
       const m = e.moves[k];
-      let w = m.to.closed ? 0 : m.turn === 'S' ? (v.bus ? 8 : 3) : 1;
+      let w = m.to.closed ? 0 : m.turn === 'S' ? (v.bus || v.big ? 8 : 3) : 1;
       w *= CLASS_TRAFFIC[m.to.cls ?? 4]; // Lamp: drivers keep to main roads more than side streets
       if (v.curb && m.to.freeway) w = 0; // Lamp: a bicycle, e-bike or scooter never takes a freeway or its ramp
-      if (v.bus && m.turn !== 'S' && m.to.lanes.length < 2) w *= 0.05;
+      if ((v.bus || v.big) && m.turn !== 'S' && m.to.lanes.length < 2) w *= 0.05;
+      if (v.big && !m.to.freeway && (m.to.cls ?? 4) > 2) w *= 0.03; // Lamp: a semi turns off onto a side street only when it must
       if (fromLane) {
         if (m.out[v.lane] < 0) w = 0;
       } else if (Math.abs(nearestLane(m, v.lane) - v.lane) * 22 > e.len - v.s) {
@@ -1069,17 +1156,122 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // Do people on crosswalk p have the WALK? Across the avenue (group 0, the road with the avenue phase) with the cross
   // street's traffic, across any other road with the avenue's.
   function walkOn(p) {
+    // (Lamp: someone at the curb of a crosswalk between junctions has pressed its button: a HAWK shows them the
+    // steady hand until its sequence comes round to the WALK)
+    if (p.node?.mid) pressMid(p.node, clock);
     return walkPhase(p).state === 'walk';
   }
-  // ...the WALK, the flashing hand (with its countdown) or the steady hand (city-config.js pedSignal)
+  // ...the WALK, the flashing hand (with its countdown) or the steady hand (city-config.js pedSignal; a crossing
+  // between junctions: its own, midblock-crossings.js midState)
   function walkPhase(p) {
+    if (p.node?.mid) return midState(p.node, clock);
     return pedSignal(clock + (p.node?.offset || 0), p.group !== 0, !!p.node?.leftPhase, p.len - 4);
+  }
+
+  // Lamp: crossing at a light against the hand, as people do when nothing's coming (Ann Arbor's students not least):
+  // those who do it (jaywalker) after a few seconds at the curb, and those who go with them (follower) when one of the
+  // others at that curb has just gone; and on the flashing hand, by those who'll step off while the count still has
+  // time enough on it to get over at a walk (flashStarter). Only with the crosswalk clear, nobody in the junction, and
+  // nobody coming at it within 8 s (on the flashing hand, 4 s; nobody it's a green for that's waiting at the line).
+  function mayJaywalk(p, waited) {
+    const n = p.node;
+    if (!n || n.mid) return false;
+    const ph = walkPhase(p);
+    if (ph.state === 'walk') return false;
+    if (ph.state === 'flash') {
+      if (!p.flashStarter || ph.left < (p.len - 4) / 1.25 + 2) return false;
+      return clearToCross(p, 4);
+    }
+    const following = p.follower && n.jayAt > clock - 2.5 && n.jaySide === p.side;
+    if (!following && !(p.jaywalker && waited > 3 + p.walkDelay * 3)) return false;
+    if (!clearToCross(p, 8)) return false;
+    n.jayAt = clock;
+    n.jaySide = p.side;
+    return true;
+  }
+  function clearToCross(p, within) {
+    const n = p.node;
+    if (n.crossing[p.side] > 0 || n.box.some((k) => k > 0)) return false;
+    for (const a of n.in) {
+      for (const list of a.occ) {
+        const lead = leadOf(list);
+        if (!lead) continue;
+        const d = a.len - lead.s - lead.v.half;
+        if (lead.v.speed < 0.5 ? d < 6 && phaseOf(a, lead.v.lane) === 'green' : d / lead.v.speed < within) return false;
+      }
+    }
+    return true;
+  }
+
+  // Lamp: a crosswalk between junctions (midblock-crossings.js). The walker at its curb presses the button (a beacon's
+  // or a HAWK's) and steps off once everyone coming is stopped, stopping or far enough off to cross in front of: not
+  // while anyone is on the crosswalk, or this side of it too close or too quick to stop (6 s off at their speed)
+  const MID_GAP = 6;
+  function mayCrossMid(p) {
+    const m = p.node;
+    pressMid(m, clock);
+    const st = midState(m, clock);
+    if (st.state !== 'walk') return false;
+    // (a beacon that has just started: a moment for the drivers to see it)
+    if (m.kind === 'rrfb' && clock - m.start < 1.5) return false;
+    for (const r of m.crossed) {
+      const e = r.e;
+      for (const list of e.occ) {
+        for (const o of list) {
+          const v = o.v, front = o.s + v.half;
+          if (o.s - v.half < r.s + CROSSWALK / 2 + 0.5 && front > r.g + 0.3) return false; // over the crosswalk
+          const d = r.g - front;
+          if (d < 0 || v.speed < 0.5 && d < 20) continue;
+          if (v.midHeld === m && canStopBefore(v, d)) continue;
+          if (d / v.speed < (m.kind === 'jay' ? 8 : MID_GAP)) return false;
+        }
+      }
+      // and those about to come onto e from the junction behind
+      for (const a of e.from.in) {
+        for (const list of a.occ) {
+          const lead = leadOf(list);
+          if (!lead || lead.v.move?.to !== e || lead.v.speed < 0.5 || lead.v.midHeld === m) continue;
+          if ((a.len - lead.s - lead.v.half + r.g) / lead.v.speed < (m.kind === 'jay' ? 8 : MID_GAP)) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  // Must v, its front d metres short of the stop line of crosswalk m, stop there? For anyone on it; at a HAWK on its
+  // yellow (if it can stop), its red and, until it has stopped once, its flashing red; and for someone waiting at the
+  // curb, by the beacon's flashing (most drivers) or the paint alone (about half: Ann Arbor's ordinance has them stop,
+  // and many do), once it has room to stop. A driver who has stopped for someone waiting goes on again if they're
+  // still there after a while (waiting on the other way's traffic).
+  function midHolds(v, m, d) {
+    let waiting = false;
+    for (const p of m.walkers) {
+      if (!p.waiting) return true;
+      waiting = true;
+    }
+    if (m.kind === 'hawk') {
+      const b = midState(m, clock).beacon;
+      if (b === 'red') return true;
+      if (b === 'yellow' || b === 'flashY') return v.midHeld === m || canStopBefore(v, d) && (v.midHeld = m) === m;
+      if (b === 'flashR') {
+        if (v.speed < 0.3 && d < 3) v.midStopped = m;
+        return v.midStopped !== m;
+      }
+      return false;
+    }
+    if (!waiting) return false;
+    if (v.midHeld === m) return v.wait < 14;
+    v.yieldRoll ??= Math.random();
+    const yields = midState(m, clock).beacon === 'flash' ? 0.88 : m.kind === 'jay' ? 0.12 : 0.5;
+    if (v.yieldRoll < yields && canStopBefore(v, d)) { v.midHeld = m; return true; }
+    return false;
   }
 
   // May p step off the curb onto its crosswalk? On the WALK (early in the parallel traffic's green, so red for the
   // traffic arriving over it), once no vehicle is crossing it or committed to, and none is too close to stop
   function mayCross(p) {
     const n = p.node;
+    if (n.mid) return mayCrossMid(p);
     if (!walkOn(p) || n.crossing[p.side] > 0) return false;
     const e = n.approach[p.side];
     if (!e) return true;
@@ -1123,7 +1315,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // to go there from another side, or goes first from v's own road, counts as already in.
   function room(f, j, v) {
     let free = f.len - 1;
-    for (const o of f.occ[j]) if (o.v !== v && o.s - o.v.half < f.len) free -= 2 * o.v.half + o.v.driver.s0;
+    for (const o of f.occ[j]) if (o.v !== v && o.s - o.v.half < f.len) free -= 2 * o.v.half + (o.v.tail || 0) + o.v.driver.s0;
     for (const a of f.from.in) {
       for (const list of a.occ) {
         const o = leadOf(list);
@@ -1131,7 +1323,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         if (a === v.edge ? precedence(o.v, o.s) > precedence(v, v.s) : o.v.wait > v.wait) free -= 2 * o.v.half + o.v.driver.s0;
       }
     }
-    return free >= Math.min(2 * v.half + 0.5, f.len - 1);
+    return free >= Math.min(2 * v.half + (v.tail || 0) + 0.5, f.len - 1);
   }
 
   // Would v, crossing into lane j of f to arrive at position vs, come alongside another vehicle headed there, cut in
@@ -1274,8 +1466,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // pulling out of an intersection or dodging the player, nor in the last 12 m before the next.
   function changeLanes(v) {
     const e = v.edge;
-    if (v.conn || v.commit || clock < v.panicUntil) return;
-    if (Math.abs(v.dl) > 0.5 || v.s < v.half || e.len - v.s - v.half < 12) return;
+    if (v.conn || v.commit || v.panic) return;
+    if (Math.abs(v.dl) > 0.5 || v.s < v.half + (v.tail || 0) || e.len - v.s - v.half < 12) return;
     let target = -1;
     if (v.move.out[v.lane] < 0) {
       const t = v.lane + Math.sign(nearestLane(v.move, v.lane) - v.lane);
@@ -1310,12 +1502,12 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       back = o;
     }
     if (lead) {
-      const gap = lead.s - lead.v.half - v.s - v.half;
+      const gap = lead.s - lead.v.half - (lead.v.tail || 0) - v.s - v.half;
       if (gap < 1.5 || freeAcc(v) + brake(v, gap, lead.v.speed) < bSafe) return false;
     }
     if (back) {
       const f = back.v;
-      const gap = v.s - v.half - back.s - f.half;
+      const gap = v.s - v.half - (v.tail || 0) - back.s - f.half;
       if (gap < 1.5 || freeAcc(f) + brake(f, gap, v.speed) < bSafe) return false;
     }
     const off = v.edge.lanes[t] - v.edge.lanes[v.lane] - v.dl;
@@ -1326,7 +1518,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // Acceleration v would have in lane t behind the vehicle (or player) ahead there
   function laneAcc(v, t) {
     const o = ahead(v.edge.occ[t], v.s, v);
-    let worst = o ? brake(v, o.s - o.v.half - v.s - v.half, o.v.speed) : 0;
+    let worst = o ? brake(v, o.s - o.v.half - (o.v.tail || 0) - v.s - v.half, o.v.speed) : 0;
     const pg = playerGap(v, v.edge.lanes[t] - v.edge.lanes[v.lane] - v.dl);
     if (pg < LOOKAHEAD) worst = Math.min(worst, brake(v, pg, v.pSpeed));
     const sg = stillGap(v, v.edge.lanes[t] - v.edge.lanes[v.lane] - v.dl);
@@ -1354,8 +1546,19 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // Braking for a flashing crossing on edge f, its start `before` metres ahead of v's front (0 on f itself, measured
   // from v's front at position vs on f)
   function railAhead(v, f, vs) {
-    if (!f.rails) return 0;
+    if (!f.rails && !f.mids) return 0;
     let worst = 0;
+    // Lamp: and the crosswalks between junctions on f (midblock-crossings.js), at their stop lines
+    if (f.mids && !v.chase) {
+      for (const r of f.mids) {
+        const d = r.g - vs - v.half;
+        if (d < -0.5 || d > LOOKAHEAD) continue;
+        if (midHolds(v, r.m, d)) worst = Math.min(worst, stopAt(v, Math.max(0, d)));
+      }
+    }
+    // (a street with a crosswalk and no level crossing: the chasing cruiser, which runs the crosswalks, has no rails to
+    // look at either)
+    if (!f.rails) return worst;
     for (const r of f.rails) {
       if (!r.c.on) continue;
       const d = r.g - vs - v.half;
@@ -1364,10 +1567,47 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     return worst;
   }
+  // Lamp: the crosswalks between junctions (midblock-crossings.js), from the map's crossings with beacons and signals
+  // of their own (data/ped-beacons.json) and the painted ones; their list is kept on the network for the drawing
+  function setPedBeacons(list) {
+    for (const e of edges) e.mids = null;
+    network.mids = findMidblockCrossings(network, list || []);
+  }
   // Is a flashing crossing's gate behind the start of edge f (traffic must wait before turning onto f)?
   const railBlocks = (f) => !!f.rails && f.rails.some((r) => r.c.on && r.g < 1);
   // Is position s on e on the tracks of a flashing crossing (no place to set a vehicle down)?
   const onRails = (e, s) => !!e.rails && e.rails.some((r) => r.c.on && Math.abs(s - r.s) < r.c.D + 6);
+
+  // Pull out round what stands sg metres ahead of v (see accelerate): only where the street has its own one lane each
+  // way about a shared centre line, the far side of it is clear of the oncoming lane's traffic from here to beyond the
+  // obstacle and of anyone coming at it within 10 s, nobody's about to turn into it at the junction ahead, and v can get
+  // back over before that junction
+  function startPass(v, sg) {
+    const e = v.edge, r = e.reverse;
+    if (!r || e.divided || r.divided || v.bus || e.lanes.length !== 1 || !r.lanes.length || r.passBy) return;
+    const end = v.s + v.half + sg + 6 + v.half + 4;
+    if (end > e.len - 8) return;
+    for (const list of r.occ) {
+      for (const o of list) {
+        const at = r.len - o.s; // where along e
+        if (at < v.s - 8) continue; // (behind v already)
+        if (at < end + 6 || (at - v.s) / Math.max(o.v.speed, 0.5) < 10) return;
+      }
+    }
+    for (const a of e.to.in) {
+      for (const list of a.occ) {
+        const lead = leadOf(list);
+        if (lead && lead.v.move?.to === r && a.len - lead.s < 40) return;
+      }
+    }
+    v.passing = { e, off: -(e.lanes[0] + r.lanes[0]), end };
+    r.passBy = v;
+  }
+  function endPass(v) {
+    const r = v.passing?.e.reverse;
+    if (r && r.passBy === v) r.passBy = null;
+    v.passing = null;
+  }
 
   // Fastest v can take curve c at without exceeding the sideways acceleration its driver accepts
   const bendSpeed = (v, c) => Math.sqrt(v.driver.aLat / Math.max(c.curv, 1e-3));
@@ -1425,7 +1665,20 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     if (v.route) worst = Math.min(worst, busStop(v));
     else if (v === ridden) worst = Math.min(worst, endOfRide(v));
-    const sg = (v.stillGap = stillGap(v, 0));
+    // Lamp: round something left standing in the lane (a car left in it, a stalled one) on a street with one lane each
+    // way, over the centre line once nothing's coming the other way for the time it takes, as drivers do; and someone
+    // coming the other way slows for one doing it in their lane
+    if (v.passing && (v.edge !== v.passing.e || v.conn || v.s > v.passing.end)) endPass(v);
+    if (v.edge.passBy && v.lane === 0 && !v.conn) {
+      const u = v.edge.passBy;
+      if (!u.passing || u.passing.e.reverse !== v.edge) v.edge.passBy = null;
+      else {
+        const gap = v.edge.len - u.s - v.s - u.half - v.half;
+        if (gap > -2 && gap < LOOKAHEAD) worst = Math.min(worst, brake(v, Math.max(0, gap - 2), 0));
+      }
+    }
+    const sg = (v.stillGap = stillGap(v, v.passing ? v.passing.off - v.dl : 0));
+    if (!v.passing && sg < 9 && v.speed < 0.5 && v.wait > 3 && !v.conn && !v.chase) startPass(v, sg);
     if (sg < LOOKAHEAD) {
       worst = Math.min(worst, brake(v, sg, 0));
       if (sg < v.gap) {
@@ -1433,8 +1686,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         v.leaderSpeed = 0;
       }
     }
-    const pg = playerGap(v, 0);
-    if (pg > 0 && pg < LOOKAHEAD) { // (a player alongside, not yet clear ahead, isn't one to follow)
+    // (a player alongside, not yet clear ahead, isn't one to follow; nor is one it is swerving round: dodge brakes then)
+    const pg = v.panic && v.evadeSide ? Infinity : playerGap(v, 0);
+    if (pg > 0 && pg < LOOKAHEAD) {
       worst = Math.min(worst, brake(v, pg, v.pSpeed));
       if (pg < v.gap) {
         v.gap = pg;
@@ -1451,86 +1705,183 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       const over = Math.abs(v.dl - v.pullOff) > 0.35;
       v.acc = Math.min(v.acc, over && v.speed < 2.5 ? 0 : -Math.min(v.driver.b, 0.8 + v.speed * 0.3));
     }
-    if (clock < v.panicUntil) {
-      if (v.panicAcc < 0) v.acc = Math.min(v.acc, v.evade ? -v.driver.b : -v.driver.bMax);
-      else if (v.acc > -v.driver.b && v.speed < 1.5 * vWant(v)) v.acc = Math.max(v.acc, 1.5 * v.driver.a);
-    }
+    if (v.panic && v.panicAcc < 0) v.acc = Math.min(v.acc, v.panicAcc);
+    else if (v.panic && v.panicAcc > 0 && v.acc > -v.driver.b && v.speed < 1.5 * vWant(v)) v.acc = Math.max(v.acc, v.panicAcc);
   }
 
-  // Dodging the player, as people do: late, and without second thoughts. A driver who sees the player about to hit it
-  // (within AVOID_NOTICE seconds, both keeping on as they go) reacts only once that has lasted its reaction time, by
-  // when it is almost too late. Then it commits to one manoeuvre: braking if the player would hit its front half (hard,
-  // unless it swerves too: a car that stops can't get out of the way), flooring it if its rear half (braking would only
-  // make that worse), and swerving to one side if the road is clear
-  // there: away from the player (behind a player crossing its way, to the right if the player comes straight at it),
-  // unless there is more room the other way.
-  // It keeps that up for AVOID_HOLD seconds at least, and for as long as the player is still about to hit it.
+  // Dodging the player. A driver watches the player's course (curving as the player steers) against its own over the
+  // next AVOID_NOTICE seconds. If they would meet (closer than AVOID_MARGIN), it has seen the stretch of road the player
+  // will sweep across while level with it, and reacts once it has seen that for its reaction time: it steers the least
+  // it must, right or left of its lane, to clear that stretch (the side the road and the traffic around it leave room
+  // on; on a near tie the right, away from oncoming traffic), braking as it does, or braking hard if there is no way
+  // out. From behind, it floors it instead. It sounds its horn as it reacts, and judges again every frame, so a player
+  // who swerves the same way isn't driven into; it keeps up its manoeuvre until the danger has passed for AVOID_HOLD.
+  // (from upstream)
   function react(v, dt) {
-    const t = player.active && v.impactTime === 0 ? threatTime(v) : Infinity;
-    if (v.impactTime > 0 || (v.panicUntil && clock >= v.panicUntil)) {
-      v.evade = v.panicUntil = v.panicAcc = v.alarm = 0; // hit after all, or over
-    }
-    if (v.panicUntil) {
-      if (t < AVOID_NOTICE) v.panicUntil = Math.max(v.panicUntil, clock + 0.5);
+    if (!player.active || v.impactTime > 0 || clock < v.shaken) {
+      calm(v);
       return;
     }
-    if (t >= AVOID_NOTICE) {
-      v.alarm = 0;
+    const d = assess(v);
+    if (d.time < AVOID_NOTICE) v.lastDanger = clock;
+    if (!v.panic) {
+      if (d.time >= AVOID_NOTICE) {
+        v.alarm = 0;
+        return;
+      }
+      v.alarm += dt;
+      if (v.alarm < v.reaction) return;
+      v.panic = true;
+      v.warning = true;
+    } else if (clock - v.lastDanger > AVOID_HOLD) {
+      calm(v);
       return;
     }
-    v.alarm += dt;
-    if (v.alarm < v.reaction) return;
-    v.panicUntil = clock + AVOID_HOLD;
-    v.panicAcc = threat.ahead < 0 ? 1 : -1;
-    if (v.speed < 2) return;
-    // where the player will be across v's way a moment after it would hit: v swerves away from there, or the other way
-    // if there is more room on that side
-    const later = threat.aside + threat.across * 0.5;
-    const side = Math.abs(later) < 0.3 ? 1 : -Math.sign(later);
-    const room = swerveRoom(v, side);
-    const other = swerveRoom(v, -side);
-    v.evade = other > room ? -side * other : side * room;
+    if (d.time < AVOID_NOTICE) dodge(v, d);
   }
 
-  // Seconds until the player would hit v (with a little margin), both keeping on straight as they go; Infinity if not
-  // within AVOID_NOTICE. Where it would hit goes in `threat`: the player's position ahead of v and to its right then,
-  // and its speed across v's heading.
-  const threat = { ahead: 0, aside: 0, across: 0 };
-  function threatTime(v) {
-    const dx = player.x - v.x;
-    const dz = player.z - v.z;
-    if (Math.abs(dx) > 90 || Math.abs(dz) > 90) return Infinity;
-    const hx = Math.sin(v.yaw);
-    const hz = Math.cos(v.yaw);
-    const ahead = dx * hx + dz * hz;
-    const aside = dz * hx - dx * hz;
-    const along = player.vx * hx + player.vz * hz - v.speed;
-    const across = player.vz * hx - player.vx * hz;
-    // the player's half extents along and across v's heading, as it is turned
-    const c = Math.abs(player.fx * hx + player.fz * hz);
-    const s = Math.abs(player.fz * hx - player.fx * hz);
-    const reachAhead = v.halfL + player.halfL * c + player.halfW * s + 0.3;
-    const reachAside = v.halfWidth + player.halfL * s + player.halfW * c + 0.3;
-    let enter = 0;
-    let exit = AVOID_NOTICE;
-    for (let k = 0; k < 2; k++) {
-      const p = k ? aside : ahead;
-      const m = k ? across : along;
-      const r = k ? reachAside : reachAhead;
-      if (Math.abs(m) < 1e-6) {
-        if (Math.abs(p) >= r) return Infinity;
-        continue;
-      }
-      const t0 = (-r - p) / m;
-      const t1 = (r - p) / m;
-      enter = Math.max(enter, Math.min(t0, t1));
-      exit = Math.min(exit, Math.max(t0, t1));
+  function calm(v) {
+    v.panic = v.warning = false;
+    v.evade = v.evadeSide = v.panicAcc = v.alarm = 0;
+  }
+
+  // The player's position and heading t seconds on, at its speed and turning as it is (no faster than people keep
+  // turning: AVOID_TURN)
+  const course = { x: 0, z: 0, fx: 0, fz: 1 };
+  function predictPlayer(t, out) {
+    const w = clamp(player.yawRate, -AVOID_TURN, AVOID_TURN);
+    const a = w * t;
+    const sin = Math.sin(a), cos = Math.cos(a);
+    if (Math.abs(a) < 1e-4) {
+      out.x = player.x + player.vx * t;
+      out.z = player.z + player.vz * t;
+    } else {
+      // its velocity, turning through a as it goes, integrated
+      out.x = player.x + (player.vx * sin + player.vz * (1 - cos)) / w;
+      out.z = player.z + (player.vx * (cos - 1) + player.vz * sin) / w;
     }
-    if (enter >= exit) return Infinity;
-    threat.ahead = ahead + along * enter;
-    threat.aside = aside + across * enter;
-    threat.across = across;
-    return enter;
+    out.fx = player.fx * cos + player.fz * sin;
+    out.fz = player.fz * cos - player.fx * sin;
+    return out;
+  }
+
+  // How v and the player would meet, both keeping on as they go (v down its path at its speed): seconds until the
+  // player would come within AVOID_MARGIN of v (Infinity if not within AVOID_NOTICE), whether at v's front or from
+  // behind, whether crossing v's way, and the stretch of road across v's path the player sweeps while level with it
+  // ([lo, hi], metres right of v's path, the player's width included)
+  const danger = { time: Infinity, front: true, crossing: false, lo: 0, hi: 0 };
+  function assess(v) {
+    danger.time = Infinity;
+    if (!player.active || Math.abs(player.x - v.x) > 90 || Math.abs(player.z - v.z) > 90) return danger;
+    // v's path through where it is (dl is measured from it), along (tx, tz), to the right (-tz, tx)
+    const ox = v.x + v.tz * v.dl, oz = v.z - v.tx * v.dl;
+    let lo = Infinity, hi = -Infinity;
+    for (let k = 0; k * AVOID_STEP <= AVOID_NOTICE + 1e-6; k++) {
+      const t = k * AVOID_STEP;
+      predictPlayer(t, course);
+      const rx = course.x - ox, rz = course.z - oz;
+      const along = rx * v.tx + rz * v.tz - v.speed * t;
+      const across = rz * v.tx - rx * v.tz;
+      // the player's half extents along and across v's path, as it is turned
+      const c = Math.abs(course.fx * v.tx + course.fz * v.tz), s = Math.abs(course.fz * v.tx - course.fx * v.tz);
+      if (Math.abs(along) > v.half + player.halfL * c + player.halfW * s + AVOID_MARGIN) continue;
+      const half = player.halfL * s + player.halfW * c;
+      lo = Math.min(lo, across - half);
+      hi = Math.max(hi, across + half);
+      if (danger.time === Infinity && Math.abs(across - v.dl) < half + spread(v) + AVOID_MARGIN) {
+        danger.time = t;
+        // (coming at v rather than catching up with it from behind)
+        danger.front = player.vx * v.tx + player.vz * v.tz < v.speed;
+        // the player coming across v's way rather than along it
+        danger.crossing = Math.abs(player.vz * v.tx - player.vx * v.tz) > Math.abs(player.vx * v.tx + player.vz * v.tz);
+      }
+    }
+    danger.lo = lo;
+    danger.hi = hi;
+    return danger;
+  }
+
+  // How far v reaches across its path either side, as it is turned (at an angle, its corners reach further)
+  function spread(v) {
+    return v.halfWidth * Math.cos(v.nose) + v.half * Math.abs(Math.sin(v.nose));
+  }
+
+  // Get out of the way the danger leaves (see react), the way that gets it clear soonest: each way out is how far it
+  // must move across, how much of that the road and the traffic around it leave room for, and whether it can make it
+  // in time; round the player's far side (across its path) only if it can. Sticking to the way it has taken unless the
+  // other is clearly better (the right on a near tie), a little further than it must if it can. Braking lightly as it
+  // swerves (a car can only move across as fast as it moves along: AVOID_BRAKE), hard for a player crossing its way or
+  // with no way clear (edging away from the player as far as there is room then); flooring it for a player coming up
+  // from behind
+  function dodge(v, d) {
+    const need = v.halfWidth + AVOID_MARGIN;
+    // the nearest places clear of the player's stretch either side, in metres right of v's path
+    const right = d.hi + need, left = d.lo - need;
+    const t = Math.max(d.time, 0.5);
+    // how far it can move across in that time: at about the tires' grip, no faster than its speed lets it, after the
+    // moment it takes to turn the wheel
+    const steering = Math.max(0, t - 0.3);
+    const reach = Math.min(0.35 * v.driver.grip * steering * steering, 0.45 * v.speed * steering);
+    const middle = (d.lo + d.hi) / 2;
+    let side = 0, move = 0, room = 0, best = Infinity;
+    for (const s of [1, -1]) {
+      const m = s > 0 ? Math.max(0, right - v.dl) : Math.max(0, v.dl - left);
+      if ((middle - v.dl) * s > 0.4 && m >= reach) continue; // (the player clearly that side)
+      let r = 0;
+      for (const f of [1, 0.75, 0.5, 0.25]) {
+        if (m * f < AVOID_REACH && clearTo(v, v.dl + s * m * f, t)) {
+          r = m * f;
+          break;
+        }
+      }
+      if (r === 0 && m > 0) continue;
+      const bias = v.evadeSide === s ? AVOID_SWITCH : !v.evadeSide && s > 0 ? 0.5 : 0;
+      const cost = 3 * (m - r) + m + Math.max(0, m - reach) - bias;
+      if (cost < best) {
+        best = cost;
+        side = s;
+        move = m;
+        room = r;
+      }
+    }
+    v.evadeSide = side;
+    const clear = side !== 0 && room >= move;
+    if (!clear) {
+      v.evade = v.dl + side * room;
+    } else {
+      const goal = side > 0 ? right : left;
+      const further = goal + side * AVOID_MARGIN;
+      const aim = Math.abs(further - v.dl) < AVOID_REACH && clearTo(v, further, t) ? further : goal;
+      v.evade = side > 0 ? Math.max(v.dl, aim) : Math.min(v.dl, aim);
+    }
+    if (!d.front) v.panicAcc = 1.5 * v.driver.a;
+    else v.panicAcc = clear && !d.crossing ? -AVOID_BRAKE : -v.driver.bMax;
+  }
+
+  // Could v be `target` metres right of its path for the next t seconds: its outer side on the road (with room to
+  // spare for overshooting a little), and clear of the vehicles around it as they go on?
+  function clearTo(v, target, t) {
+    const ox = v.x + v.tz * v.dl, oz = v.z - v.tx * v.dl;
+    const outer = target + Math.sign(target - v.dl || 1) * (v.halfWidth + 0.4);
+    for (const a of [0, v.half, v.half + v.speed * t]) {
+      if (!network.isRoadClear(ox + v.tx * a - v.tz * outer, oz + v.tz * a + v.tx * outer, 0.2)) return false;
+    }
+    for (const o of vehicles) {
+      if (o === v || !o.edge) continue;
+      const rx = o.x - ox, rz = o.z - oz;
+      if (Math.abs(rx) > 60 || Math.abs(rz) > 60) continue;
+      const heading = o.yaw + o.yawOffset;
+      const fx = Math.sin(heading), fz = Math.cos(heading);
+      const c = Math.abs(fx * v.tx + fz * v.tz), s = Math.abs(fz * v.tx - fx * v.tz);
+      for (const tt of [0, t * 0.5, t]) {
+        const x = rx + (fx * o.speed + o.vx) * tt, z = rz + (fz * o.speed + o.vz) * tt;
+        const along = x * v.tx + z * v.tz - v.speed * tt;
+        const across = z * v.tx - x * v.tz;
+        if (Math.abs(along) < v.half + o.half * c + o.halfWidth * s
+          && Math.abs(across - target) < v.halfWidth + o.halfWidth * c + o.half * s + 0.3) return false;
+      }
+    }
+    return true;
   }
 
   // How far right (side 1) or left (-1) of its lane centre v can swerve: well over, a little, or not at all, as far as
@@ -1570,6 +1921,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   function leave(v) {
     if (v.move.to.closed && !leave.warned) { leave.warned = true; log(`[road work] a car turned into closed ${v.move.to.street} from ${v.edge.street} (${v.route ? 'on a route' : v.bus ? 'bus' : 'car'})`); }
     v.s = v.cs - v.conn.len;
+    if (v.tail) { v.backEdge = v.edge; v.backLane = v.lane; } // (Lamp: its trailer still coming off it)
     v.edge = v.move.to;
     v.lane = v.out;
     v.trail = v.conn; // the rear axle is still on it
@@ -1594,6 +1946,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // Give the driver a moment to recover after an impact before accelerating again.
     v.impactTime = Math.max(0, v.impactTime - dt);
     if (v.impactTime > 0) v.acc = Math.min(0, v.acc);
+    // after a crash: to a stop, and staying there for a while (see impact)
+    if (clock < v.shaken) v.acc = Math.min(v.acc, -0.75 * v.driver.bMax);
     const speed = v.speed;
     v.speed = Math.max(0, v.speed + v.acc * dt);
     let ds = v.speed * Math.cos(v.nose) * dt; // (along its path, heading off it as it may be)
@@ -1633,18 +1987,17 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     let bend = Math.atan2(bendB.dx, bendB.dz) - Math.atan2(bendA.dx, bendA.dz);
     bend -= Math.round(bend / (Math.PI * 2)) * Math.PI * 2;
     // ...plus how far right of its path it heads, and how far right of where it should be it is (nose and dl - evade)
-    const off = v.dl - (v.evade || (clock < v.pullUntil ? v.pullOff : centreTarget(v)));
+    const off = v.dl - (v.evade || (clock < v.pullUntil ? v.pullOff : v.passing ? v.passing.off : centreTarget(v)));
     const want = Math.atan((wheelbase * bend) / 2) + v.nose + Math.atan(((panic ? 3 : 1.2) * off) / (1 + v.speed));
     const lateral = panic ? v.driver.grip : 1.3 * v.driver.aLat; // the sideways acceleration it steers up to
     const most = Math.min(v.driver.lock, Math.atan((lateral * wheelbase) / Math.max(v.speed * v.speed, 1e-3)));
-    const rate = v.driver.steerRate * (panic ? 2.5 : clamp(8 / Math.max(v.speed, 1), 1, 3)) * dt;
+    const rate = v.driver.steerRate * (panic ? 3.5 : clamp(8 / Math.max(v.speed, 1), 1, 3)) * dt;
     v.delta += clamp(clamp(want, -most, most) - v.delta, -rate, rate);
     const slide = v.driver.grip / Math.max(v.speed, 0.1);
     v.yawRate = clamp((v.speed * Math.tan(v.delta)) / wheelbase, -slide, slide);
     v.yaw += (v.yawRate + v.yawVel) * dt;
     v.yaw -= Math.round(v.yaw / (Math.PI * 2)) * Math.PI * 2;
-    v.yawVel *= Math.exp(-4 * dt);
-    if (Math.abs(v.yawVel) < 1e-3) v.yawVel = 0;
+    v.yawVel -= Math.sign(v.yawVel) * Math.min(Math.abs(v.yawVel), SPIN_FRICTION * dt); // (the tires scrubbing a spin off)
     // across its path, heading off it (nose: how far right of its path it heads)
     let nose = Math.atan2(v.tx, v.tz) - v.yaw;
     nose -= Math.round(nose / (Math.PI * 2)) * Math.PI * 2;
@@ -1705,14 +2058,94 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.nose = nose - Math.round(nose / (Math.PI * 2)) * Math.PI * 2;
   }
 
-  // Move v along and across its path by (dx, dz), as far as the road allows
+  // Move v along and across its path by (dx, dz), as far as the road allows: along within its path, across until its
+  // side meets the curb (or SHOVE_REACH from its lane). Returns whether the curb stopped it
   function shove(v, dx, dz) {
-    if (v.edge === TRAIL_EDGE) { trailRides.shove(v, dx, dz); return; }
+    if (v.edge === TRAIL_EDGE) { trailRides.shove(v, dx, dz); return false; }
     const along = dx * v.tx + dz * v.tz;
     if (v.conn) v.cs = clamp(v.cs + along, -v.half, v.conn.len - 0.01);
     else v.s = clamp(v.s + along, 0, v.edge.len - v.half);
-    v.dl = clamp(v.dl + dz * v.tx - dx * v.tz, -2.5, 2.5);
+    const to = clamp(v.dl + dz * v.tx - dx * v.tz, -SHOVE_REACH, SHOVE_REACH);
+    let blocked = false;
+    if (to !== v.dl && !sideOnRoad(v, to)) {
+      // as far as it fits
+      let lo = 0, hi = 1;
+      for (let k = 0; k < 6; k++) {
+        const mid = (lo + hi) / 2;
+        if (sideOnRoad(v, v.dl + (to - v.dl) * mid)) lo = mid;
+        else hi = mid;
+      }
+      v.dl += (to - v.dl) * lo;
+      blocked = true;
+    } else {
+      v.dl = to;
+    }
     locate(v);
+    return blocked;
+  }
+
+  // Would v's side (the one towards `dl`) still be on the road, front and back, `dl` metres right of its path?
+  const sidePoint = { x: 0, z: 0, dx: 0, dz: 1 };
+  function sideOnRoad(v, dl) {
+    pathPoint(v, v.conn ? v.cs : v.s, sidePoint);
+    const outer = dl + Math.sign(dl - v.dl) * v.halfWidth;
+    for (const a of [-0.8 * v.half, 0.8 * v.half]) {
+      const x = sidePoint.x + sidePoint.dx * a - sidePoint.dz * outer;
+      const z = sidePoint.z + sidePoint.dz * a + sidePoint.dx * outer;
+      if (!network.isRoadClear(x, z, 0.05)) return false;
+    }
+    return true;
+  }
+
+  // Lamp: a tow vehicle's trailer (trailers.js): pinned at its hitch, its axle rolling after it (towStep), so it cuts
+  // in on a turn; held within OFFTRACK of the path the tow vehicle drove (a driver swings wide for it), read back along
+  // the lane, the curve through the junction behind and the road before it
+  const hitchZ = (v) => (v.bodyType === 'semi' ? TRACTOR.kingpin : PICKUP_HITCH);
+  const behind = { x: 0, z: 0, dx: 0, dz: 1 };
+  function pathBehind(v, c, out) {
+    if (v.conn) return c >= -v.edge.len ? pathPoint(v, c, out) : null;
+    if (c >= 0) return lanePoint(v.edge, v.lane, c, out);
+    if (v.trail && c >= -v.trail.len) return curvePoint(v.trail, v.trail.len + c, out);
+    const b = v.backEdge;
+    if (v.trail && b && c >= -v.trail.len - b.len) return lanePoint(b, v.backLane, b.len + v.trail.len + c, out);
+    return null;
+  }
+  function straightenTrailer(v) {
+    const yaw = v.yaw + v.yawOffset, h = hitchZ(v), L = TRAILERS[v.trailer].axle, t = v.tr;
+    t.hx = v.x + Math.sin(yaw) * h;
+    t.hz = v.z + Math.cos(yaw) * h;
+    const p = pathBehind(v, (v.conn ? v.cs : v.s) + h - L, behind);
+    if (p) {
+      const ax = p.x - p.dz * v.dl, az = p.z + p.dx * v.dl, d = Math.hypot(t.hx - ax, t.hz - az);
+      if (d > 0.5) { t.yaw = Math.atan2(t.hx - ax, t.hz - az); t.ax = t.hx - Math.sin(t.yaw) * L; t.az = t.hz - Math.cos(t.yaw) * L; return; }
+    }
+    towStraight(t, t.hx, t.hz, yaw, L);
+  }
+  function pullTrailer(v) {
+    const yaw = v.yaw + v.yawOffset, h = hitchZ(v), L = TRAILERS[v.trailer].axle, t = v.tr;
+    const hx = v.x + Math.sin(yaw) * h, hz = v.z + Math.cos(yaw) * h;
+    if (Math.abs(hx - t.hx) + Math.abs(hz - t.hz) > 8) { straightenTrailer(v); return; }
+    towStep(t, hx, hz, L);
+    t.hx = hx; t.hz = hz;
+    const p = pathBehind(v, (v.conn ? v.cs : v.s) + h - L, behind);
+    if (!p) return;
+    const px = p.x - p.dz * v.dl, pz = p.z + p.dx * v.dl, dx = t.ax - px, dz = t.az - pz, d = Math.hypot(dx, dz), most = OFFTRACK[v.bodyType] ?? 0.6;
+    if (d <= most) return;
+    const ax = px + (dx / d) * most, az = pz + (dz / d) * most;
+    t.yaw = Math.atan2(hx - ax, hz - az);
+    t.ax = hx - Math.sin(t.yaw) * L;
+    t.az = hz - Math.cos(t.yaw) * L;
+  }
+  // its box against the player: the trailer's middle, heading, size and weight, moving as its hitch does
+  function readTrailerBody(v, body) {
+    const t = v.tr, s = TRAILERS[v.trailer], sn = Math.sin(t.yaw), cs = Math.cos(t.yaw);
+    body.x = t.hx + sn * s.mid; body.z = t.hz + cs * s.mid;
+    body.prevX = body.x - (v.x - v.prevX); body.prevZ = body.z - (v.z - v.prevZ);
+    body.sin = sn; body.cos = cs;
+    body.halfW = s.halfW; body.halfL = s.halfL;
+    body.mass = s.mass;
+    body.vx = sn * v.speed; body.vz = cs * v.speed;
+    body.angularVel = 0;
   }
 
   // Steering shown on the front wheels, turn signals, and body pitch & roll from acceleration & turning (the heading
@@ -1723,6 +2156,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const turn = v.move.turn;
     if (v.evade) v.blink = 0; // no time to signal a swerve
     else if (v.centre) v.blink = -1; // (Lamp: moving over into the centre turn lane, and waiting there, to turn left)
+    else if (v.passing) v.blink = Math.abs(v.dl - v.passing.off) < 0.6 ? 0 : v.dl > v.passing.off ? -1 : 1; // (Lamp: out round, and back)
     else if (Math.abs(v.dl) > 0.3 && Math.abs(v.dlv) > 0.05) v.blink = v.dl > 0 ? -1 : 1;
     else if (turn !== 'S' && (v.conn || v.edge.len - v.s < 35)) v.blink = turn === 'R' ? 1 : -1;
     else v.blink = 0;
@@ -1735,14 +2169,19 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.roll = clamp(v.roll + v.rollVel * dt, v.moto ? -0.6 : -0.26, v.moto ? 0.6 : 0.26);
   }
 
-  // Knock velocity from collisions carries v along and across its path, and dies down
+  // Knock velocity from collisions (a sideways slide, a roll backwards) carries v along and across its path until the
+  // tires' grip stops it (SLIDE_FRICTION), or sideways, the curb does
   function knock(v, dt) {
     if (v.vx === 0 && v.vz === 0) return;
-    shove(v, v.vx * dt, v.vz * dt);
-    const damp = Math.exp(-3.5 * dt);
-    v.vx *= damp;
-    v.vz *= damp;
-    if (v.vx * v.vx + v.vz * v.vz < 1e-4) v.vx = v.vz = 0;
+    if (shove(v, v.vx * dt, v.vz * dt)) {
+      const across = v.vz * v.tx - v.vx * v.tz;
+      v.vx += v.tz * across;
+      v.vz -= v.tx * across;
+    }
+    const k = Math.hypot(v.vx, v.vz);
+    const keep = Math.max(0, k - SLIDE_FRICTION * dt) / (k || 1);
+    v.vx *= keep;
+    v.vz *= keep;
   }
 
   const contactA = {}, contactB = {}, vehicleHit = {};
@@ -1775,6 +2214,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.yawVel = body.angularVel - v.yawRate;
   }
 
+  // A knock's toll on v, its velocity changed by `speed` along (nx, nz): the suspension's jolt, a moment off the
+  // throttle, and after a real crash (over CRASH_SPEED) the driver stopping, hazards on, for 4 to 7 s (see drive,
+  // writeLampState). (Not a cruiser after the player: it keeps on after them)
   function impactSuspension(v, nx, nz, speed) {
     const along = nx * v.tx + nz * v.tz;
     const across = nx * v.tz - nz * v.tx;
@@ -1782,6 +2224,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.pitchVel += along * kick * 0.12;
     v.rollVel -= across * kick * 0.16;
     v.impactTime = Math.max(v.impactTime, 0.8);
+    if (speed > CRASH_SPEED && !v.chase) v.shaken = Math.max(v.shaken, clock + 4 + Math.min(3, (speed - CRASH_SPEED) * 0.5));
   }
 
   function collideWithPlayer(v, player) {
@@ -1799,7 +2242,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     a.prevX = prevX; a.prevZ = prevZ;
     a.sin = Math.sin(heading); a.cos = Math.cos(heading);
     a.halfW = player.halfW; a.halfL = player.halfL;
-    a.mass = pe.type === 'car' ? (pe.bike ? pe.drive?.mass || 300 : 1700) : pe.type === 'cyclist' ? 95 : 80;
+    a.mass = pe.mass ?? (pe.type === 'car' ? (pe.bike ? pe.drive?.mass || 300 : 1700) : pe.type === 'cyclist' ? 95 : 80);
     a.vx = a.sin * (pe.speed || 0) + (pe.vx || 0);
     a.vz = a.cos * (pe.speed || 0) + (pe.vz || 0);
     a.angularVel = pe.type === 'car' ? pe.angularVel || 0 : 0;
@@ -1828,7 +2271,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       if (pe.type !== 'person') reportCollision(pe, v, hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
       // (not someone already lying in the road: knocked on again every half second, they convulsed; and a trail rider
       // never knocks the player down: b2b-riders.js brakes for them, and a touch is a bump)
-      if ((pe.type === 'person' || pe.type === 'cyclist') && !pe.fallen && v.edge !== TRAIL_EDGE && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type, player.who);
+      if ((pe.type === 'person' || (pe.type === 'cyclist' && speed > CYCLIST_STRUCK)) && !pe.fallen && v.edge !== TRAIL_EDGE && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type, player.who);
       if (speed > 2.2) spawnCollisionSparks(hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
       return;
     }
@@ -1860,12 +2303,67 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // the player on foot or on the bike, hit hard enough to go down: flung the way the car pushed them
     // (not someone already lying in the road: knocked on again every half second, they convulsed; and a trail rider
     // never knocks the player down: b2b-riders.js brakes for them, and a touch is a bump)
-    if ((pe.type === 'person' || pe.type === 'cyclist') && !pe.fallen && v.edge !== TRAIL_EDGE && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type, player.who);
+    if ((pe.type === 'person' || (pe.type === 'cyclist' && speed > CYCLIST_STRUCK)) && !pe.fallen && v.edge !== TRAIL_EDGE && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type, player.who);
     // a motorbike into a car (or a car into it) hard: its rider goes flying
     else if (pe.bike && speed > 7) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, 'motorbike', player.who);
     if (speed > 2.2) spawnCollisionSparks(hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
     // a bike, scooter or board hit hard by the player's car or motorbike: its rider goes flying
     if (v.riderRig && !v.riderOff && pe.type === 'car' && speed > 4.5) throwRider(v, a.vx, a.vz, hit, speed);
+    // Lamp: a car into a car hard: each rides its share of the hit out as a rigid body (main.js, car-tumble.js), this
+    // one taken out of traffic as a wreck where it's left
+    else if (pe.type === 'car' && !pe.bike && hardHit) hardHit(v, pe, hit, hit.impulse / a.mass, hit.impulse / b.mass, b);
+  }
+
+  // Lamp: the player against a traffic rig's trailer: pushed off it (it's far the heavier), the trailer swung about its
+  // hitch by its share, and the rig slowed by what the hit took out of the trailer's way
+  const trailerA = {}, trailerB = {};
+  function collideTrailer(v, player) {
+    const pe = player.entity, t = v.tr, s = TRAILERS[v.trailer];
+    const cx = t.hx + Math.sin(t.yaw) * s.mid, cz = t.hz + Math.cos(t.yaw) * s.mid;
+    const reach = s.halfL + player.halfL + player.halfW + 1;
+    if (Math.abs(pe.position.x - cx) > reach || Math.abs(pe.position.z - cz) > reach) return;
+    if (apart(pe.position.y, v)) return;
+    const a = trailerA, b = trailerB, hit = vehicleHit;
+    const heading = pe.heading || 0;
+    a.x = pe.position.x; a.z = pe.position.z;
+    a.prevX = pe.prevX ?? a.x; a.prevZ = pe.prevZ ?? a.z;
+    a.sin = Math.sin(heading); a.cos = Math.cos(heading);
+    a.halfW = player.halfW; a.halfL = player.halfL;
+    a.mass = pe.mass ?? (pe.type === 'car' ? (pe.bike ? pe.drive?.mass || 300 : 1700) : pe.type === 'cyclist' ? 95 : 80);
+    a.vx = a.sin * (pe.speed || 0) + (pe.vx || 0);
+    a.vz = a.cos * (pe.speed || 0) + (pe.vz || 0);
+    a.angularVel = pe.type === 'car' ? pe.angularVel || 0 : 0;
+    readTrailerBody(v, b);
+    if (!sweptVehicleContact(a, b, hit) && !vehicleContact(a, b, hit)) return;
+    const carComing = b.vx * hit.nx + b.vz * hit.nz;
+    const vx0 = b.vx, vz0 = b.vz;
+    const speed = resolveVehicleContact(a, b, hit);
+    const pShare = b.mass / (a.mass + b.mass);
+    pe.position.x = hit.ax + hit.nx * hit.depth * pShare;
+    pe.position.z = hit.az + hit.nz * hit.depth * pShare;
+    if (pe.mesh) pe.mesh.position.copy(pe.position);
+    // the trailer's share swings it about its hitch
+    const push = hit.depth * (1 - pShare);
+    t.ax -= hit.nx * push; t.az -= hit.nz * push;
+    t.yaw = Math.atan2(t.hx - t.ax, t.hz - t.az);
+    if (speed <= 0) return;
+    v.speed = Math.max(0, v.speed - Math.abs((b.vx - vx0) * Math.sin(t.yaw) + (b.vz - vz0) * Math.cos(t.yaw)) * 0.5);
+    pe.speed = a.vx * a.sin + a.vz * a.cos;
+    if (pe.type === 'car') {
+      pe.vx = a.vx - a.sin * pe.speed;
+      pe.vz = a.vz - a.cos * pe.speed;
+      pe.angularVel = a.angularVel;
+    }
+    if (pe.type !== 'person') reportCollision(pe, v, hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
+    if ((pe.type === 'person' || (pe.type === 'cyclist' && speed > CYCLIST_STRUCK)) && !pe.fallen && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type, player.who);
+    else if (pe.bike && speed > 7) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, 'motorbike', player.who);
+    if (speed > 2.2) spawnCollisionSparks(hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
+    // Lamp: a boat trailer hit hard enough (about 11 mph) loses its boat, left on the road sliding the way it was
+    // shoved (main.js, trailers.js dropBoat); the rig goes on with the trailer empty
+    if (v.trailer === 'boat' && speed > 5 && pe.type === 'car' && boatOff) {
+      boatOff(t.hx, t.hz, t.yaw, takeColor.setRGB(...v.trailerPaint).getHex(), -hit.nx * speed * 0.45, -hit.nz * speed * 0.45);
+      v.trailer = 'boattrailer';
+    }
   }
 
   // Thrown riders (bikes, e-bikes, scooters, hoverboards and motorcycles in traffic): limp through the air the way the
@@ -2033,7 +2531,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // Room at s in a lane list: margin metres to the vehicles either side, and two seconds more for the one behind
   function laneClear(list, s, margin) {
     if (!list) return false;
-    for (const o of list) if (Math.abs(o.s - s) < o.v.half + margin + (o.s < s ? 2 * o.v.speed : 0)) return false;
+    for (const o of list) if (Math.abs(o.s - s) < o.v.half + (o.v.tail || 0) + margin + (o.s < s ? 2 * o.v.speed : 0)) return false;
     return true;
   }
 
@@ -2050,7 +2548,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.acc = 0;
     v.impactTime = 0;
     v.dl = v.dlv = 0;
-    v.evade = v.alarm = v.panicUntil = v.panicAcc = 0;
+    calm(v);
+    v.shaken = 0;
+    if (v.passing) endPass(v);
     v.vx = v.vz = v.yawOffset = v.yawVel = v.pitch = v.pitchVel = v.roll = v.rollVel = 0;
     locate(v);
     v.prevX = v.x;
@@ -2059,6 +2559,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.nose = v.yawRate = v.steer = v.delta = 0;
     v.move = chooseMove(v, false);
     occupy(e.occ[lane], v, s);
+    v.backEdge = null;
+    if (v.tr) straightenTrailer(v);
   }
 
   // Put v in a free lane around the focus. Normal replenishment protects the near view; teleports can fill it.
@@ -2070,12 +2572,13 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       const fw = !v.bus && !v.curb && nearFreeways.length && (v.freewayCar || Math.random() < 0.33);
       if (v.freewayCar && !fw) return false;
       const e = fw ? nearFreeways[Math.floor(Math.random() * nearFreeways.length)] : nearEdges[Math.floor(Math.random() * nearEdges.length)];
-      if (!e || e.closed || (v.bus && e.axis !== 'ave') || e.len < 2 * v.half + 10) continue;
+      if (!e || e.closed || (v.bus && e.axis !== 'ave') || e.len < 2 * v.half + (v.tail || 0) + 10) continue;
+      if (v.big && !e.freeway && (e.cls ?? 4) > 2) continue; // Lamp: a semi keeps to the freeways and main roads
       if (v.curb && e.freeway) continue; // Lamp: no bicycle, e-bike or scooter on a freeway or its ramps
       if (!fw && Math.random() > CLASS_TRAFFIC[e.cls ?? 4]) continue; // Lamp: main roads are busier than side streets
       const lane = Math.floor(Math.random() * e.lanes.length);
       const along = (focusX - e.sx) * e.dx + (focusZ - e.sz) * e.dz;
-      const minS = Math.max(v.half + 5, along - rMax);
+      const minS = Math.max(v.half + (v.tail || 0) + 5, along - rMax);
       const maxS = Math.min(e.len - v.half - 5, along + rMax);
       if (minS > maxS) continue;
       const s = minS + Math.random() * (maxS - minS);
@@ -2085,7 +2588,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       if (d < rMin || d > rMax || (protectView && nearView(x, z, v.half + 4, VEHICLE_SPAWN_DISTANCE))) continue;
       if (player.active && Math.hypot(x - player.x, z - player.z) < 25) continue;
       if (nearStill(x, z, 12)) continue;
-      if (!laneClear(e.occ[lane], s, v.half + 8) || onRails(e, s)) continue;
+      if (!laneClear(e.occ[lane], s, v.half + (v.tail || 0) + 8) || onRails(e, s)) continue;
       place(v, e, lane, s);
       return true;
     }
@@ -2315,10 +2818,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // Lamp state for the car & bus materials: brake lights while slowing down or standing, the turn signal on the side
   // v is heading for (left = +x)
   function writeLampState(v, array, o) {
-    const blinkOn = v.blink !== 0 && (clock + v.blinkPhase) % 0.8 <= 0.4;
+    const hazard = clock < v.shaken; // (after a crash, see impactSuspension)
+    const blinkOn = (v.blink !== 0 || hazard) && (clock + v.blinkPhase) % 0.8 <= 0.4;
     array[o] = v.acc < -0.8 || v.speed < 0.3 ? 1 : 0;
-    array[o + 1] = blinkOn && v.blink < 0 ? 1 : 0;
-    array[o + 2] = blinkOn && v.blink > 0 ? 1 : 0;
+    array[o + 1] = blinkOn && (v.blink < 0 || hazard) ? 1 : 0;
+    array[o + 2] = blinkOn && (v.blink > 0 || hazard) ? 1 : 0;
   }
 
   // Lamp: whether a vehicle is in view, and where it stands on the ground (kept for its lights and sound: the height
@@ -2365,6 +2869,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     bodyInst.setMatrixAt(slot, dummy.matrix);
+    if (c.deco && near) decor.add(c.bodyType, c.deco, dummy.matrix);
+    if (c.rack && near) carBikes.add(c.bodyType, c.rack, c.bikeHex, dummy.matrix, c.bike);
     if (c.riderRig && !c.riderOff) poseRider(c, Math.hypot(c.x - camX, c.z - camZ));
     if (c.cruiser || c.ambulance) {
       const lb = (c.isPolice ? policeLightbars : darkLightbars)[c.bodyType];
@@ -2448,6 +2954,34 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       paint.set(p, o3);
       dirtyPaint.add(inst);
     }
+  }
+
+  // Lamp: a semi's tractor (trailers.js), its headlamps among the cars'
+  function renderSemi(v) {
+    const rotY = v.yaw + v.yawOffset;
+    if (!seen(v, 24)) return;
+    settle(v, rotY, 6, 2.2);
+    rigDrawer.draw('tractor', v.x, v._gy, v.z, rotY, v._tp - v.pitch, v._tr - v.roll, v.paint);
+    const dxCam = v.x - camX, dzCam = v.z - camZ, distSq = dxCam * dxCam + dzCam * dzCam + camY * camY;
+    if (distSq < MAX_LIGHT_DIST_SQ) {
+      const d = Math.sqrt(distSq), forwardDot = dxCam * camFwdX + dzCam * camFwdZ;
+      const effDist = d + Math.max(0, 5.0 - forwardDot) * 3.2;
+      if (effDist < MAX_LIGHT_DIST) {
+        v._camDistSq = distSq; v._effDist = effDist; v._sinY = Math.sin(rotY); v._cosY = Math.cos(rotY);
+        v._braking = v.acc < -0.8 || v.speed < 0.3 ? 1 : 0;
+        litVehicles[litVehicleCount++] = v;
+      }
+    }
+  }
+  // Lamp: its trailer, on the ground (or the deck) its tow vehicle rides on, tilted with the ground under it
+  function renderTrailer(v) {
+    const t = v.tr, s = TRAILERS[v.trailer], sn = Math.sin(t.yaw), cs = Math.cos(t.yaw);
+    const cx = t.hx + sn * s.mid, cz = t.hz + cs * s.mid;
+    if (hasView && !visible(cx, cz, s.halfL + 3)) return;
+    const at = v._gy;
+    const gy = at === undefined ? groundHeight(cx, cz) : groundNear(cx, cz, at);
+    const [pitch, roll] = groundTilt(cx, cz, t.yaw, s.halfL * 1.6, 2.2, at);
+    rigDrawer.draw(v.trailer, t.hx, gy - Math.sin(pitch) * s.mid, t.hz, t.yaw, pitch, roll, v.trailerPaint);
   }
 
   function renderBus(b) {
@@ -2954,6 +3488,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
   function patrolWatch() {
     // (hitting a police car counts even while the patrols rest)
+    if (player.police) { rammedCop = null; offense.at = -Infinity; return; }
     if (trap.state !== 'idle' || (clock < trap.cooldown && !rammedCop) || !(player.active && player.mode === 'car')) return;
     const mph = Math.hypot(player.vx, player.vz) / 0.44704;
     let why = null, limit = 0;
@@ -3032,7 +3567,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         const sameWay = (player.vx * fx + player.vz * fz) > 0.8 * Math.hypot(player.vx, player.vz);
         if (ahead < -40 || ahead > 25 || aside > 14 || !sameWay) return;
         const limit = speedLimitAt(player.x, player.z, Math.atan2(player.vx, player.vz));
-        if (!limit || mph <= limit + 10 || player.siren) return;
+        if (!limit || mph <= limit + 10 || player.siren || player.police) return;
         trap.mph = Math.round(mph);
         trap.limit = limit;
         trap.reason = null;
@@ -3116,6 +3651,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     rec.entity = entity;
     // Lamp: driving a cruiser or the ambulance with its lights and siren on (main.js toggleSiren)
     rec.siren = rec.active && mode === 'car' && Boolean(entity?.siren);
+    // and in a police car at all, lights on or not: the police don't go after one of their own
+    rec.police = mode === 'car' && entity?.sirenKind === 'police';
     if (entity) {
       const heading = entity.heading || 0;
       const speed = entity.speed || 0;
@@ -3123,6 +3660,13 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       rec.z = entity.position.z;
       rec.fx = Math.sin(heading);
       rec.fz = Math.cos(heading);
+      // how fast it turns: a car's own yaw rate, or (on foot, on a bike) its heading's change since it was last seen
+      let turned = heading - (rec.heading ?? heading);
+      turned -= Math.round(turned / (Math.PI * 2)) * Math.PI * 2;
+      const dt = clock - (rec.seenAt ?? clock);
+      rec.yawRate = entity.angularVel ?? (dt > 0 ? turned / dt : 0);
+      rec.heading = heading;
+      rec.seenAt = clock;
       rec.vx = rec.fx * speed + (entity.vx || 0);
       rec.vz = rec.fz * speed + (entity.vz || 0);
     }
@@ -3134,6 +3678,17 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     playerEntity2 = null, activeMode2 = null) {
     lastClock = clock; // (the frame before's: what a vehicle checked then was seen then)
     clock = elapsed;
+    // (the jaywalkers' crossings, done with)
+    if (clock > (update.jays || 0)) { update.jays = clock + 5; dropJays(edges, clock); }
+    // Lamp: the player on foot at a crosswalk's curb between junctions presses its button too (midblock-crossings.js)
+    if (player.active && player.mode === 'person' && network.mids) {
+      for (const m of network.mids) {
+        if (m.kind === 'plain' || Math.abs(player.x - m.x) > 30 || Math.abs(player.z - m.z) > 30) continue;
+        const t = m.track, qx = player.x - t.ax, qz = player.z - t.az;
+        const along = qx * t.ux + qz * t.uz, lat = Math.abs(qx * t.uz - qz * t.ux);
+        if (lat < 2.5 && (Math.abs(along - 1.4) < 1.4 || Math.abs(along - t.len + 1.4) < 1.4)) pressMid(m, clock);
+      }
+    }
     focusX = focusPos ? focusPos.x : 0;
     focusZ = focusPos ? focusPos.z : 140;
     // Lamp: from high up (the helicopter, the aerial camera) the town in view is ahead and below, not under the camera:
@@ -3196,6 +3751,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       // (and a bike or scooter left with no way on but a freeway's ramp goes home there, out of sight)
       if (d <= (jump ? NEAR_RADIUS : VEHICLE_RADIUS) && !((v.edge?.closed || (v.curb && v.edge?.freeway)) && !visible(v.x, v.z, 22))) continue;
       budget--;
+      // (an ambulance on its run left far behind ends it there, not brought back round the player with its siren on)
+      if (v.goal === 'hospital') { v.goal = null; v.isPolice = false; v.v0 = v.baseV0 ?? v.v0; v.nextRun = clock + 300; }
       spawnVehicle(v, jump ? 0 : 100, NEAR_RADIUS, !jump);
     }
     scheduleBuses(dt, jump);
@@ -3270,21 +3827,35 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       pose(v, dt);
       if (v.riderOff) lieDown(v, dt);
     }
+    // Lamp: the trailers pulled along after their tow vehicles (pullTrailer)
+    for (const v of vehicles) if (v.tr && v.edge) pullTrailer(v);
     if (player.active) {
       // (the cruiser driving straight at them too: collideWithPlayer keeps it on its line)
       for (const v of vehicles) if (v.edge) collideWithPlayer(v, player);
+      // Lamp: and a rig's trailer; and the player's own trailer (controllers.js `trailer.body`) as a body of its own
+      for (const v of vehicles) if (v.edge && v.tr) collideTrailer(v, player);
+      sensePlayer(playerTrailer, player.mode === 'car' ? playerEntity?.trailer?.body : null, 'car', ridden);
+      if (playerTrailer.active) for (const v of vehicles) if (v.edge) collideWithPlayer(v, playerTrailer);
     }
     if (player2.active) {
       for (const v of vehicles) if (v.edge) collideWithPlayer(v, player2);
     }
     collideTraffic();
     riderCrowd.begin();
+    rigDrawer.begin();
+    decor.begin();
+    carBikes.begin();
     for (const v of vehicles) {
       if (!v.edge) continue;
       if (v.riderOff) stepRider(v, dt);
       if (v.bus) renderBus(v);
+      else if (v.bodyType === 'semi') renderSemi(v);
       else renderCar(v);
+      if (v.tr) renderTrailer(v);
     }
+    rigDrawer.end();
+    decor.end();
+    carBikes.end();
     riderCrowd.end();
     const hideEmpty = ++updates > 2;
     for (const m of bodyMeshes) {
@@ -3454,9 +4025,12 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const v = best;
     v.ride = null;
     const taken = {
-      kind: v.bodyType, hex: takeColor.setRGB(v.paint[0], v.paint[1], v.paint[2]).getHex(), style: v.style,
+      kind: v.bodyType, hex: takeColor.setRGB(v.paint[0], v.paint[1], v.paint[2]).getHex(), style: v.style, deco: v.deco || 0,
+      ...(v.rack ? { rack: v.rack, bikeHex: v.bikeHex, bike: v.bike } : {}),
       x: v.x, z: v.z, yaw: v.yaw + (v.yawOffset || 0), speed: v.speed, distance: bestD
     };
+    // Lamp: and the trailer it tows, as it's swung now
+    if (v.trailer) Object.assign(taken, { trailer: v.trailer, thex: takeColor.setRGB(...v.trailerPaint).getHex(), tyaw: v.tr.yaw });
     v.edge = null;
     v.conn = null;
     v.trail = null;
@@ -3478,6 +4052,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     group,
     update,
     setCollisionListener,
+    setHardHitListener,
+    setBoatOffListener,
     takeCar,
     nearestCar,
     boardBus,
@@ -3503,6 +4079,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     knockBy: (x, y, z, r, vx, vz) => pedestrianSystem.knockBy(x, y, z, r, vx, vz) | knockRiders(x, y, z, r, vx, vz),
     setPlayerStruckListener,
     setRailCrossings,
+    setPedBeacons,
     setStillBodies,
     network
   };
@@ -3589,7 +4166,7 @@ function createHighwayTraffic(scene, lanes, opts = {}) {
   scene.add(group);
   // Ann Arbor's city map has no highway lanes: build no fleet, meshes or per-frame work for an empty road
   if (!lanes?.length) return { group, update() {}, cars: [], lanes: lanes ?? [], setShare() {}, stats: () => ({ cars: 0 }) };
-  const KINDS = Object.keys(CAR_KINDS).filter((kind) => !CAR_KINDS[kind].moto);
+  const KINDS = Object.keys(CAR_KINDS).filter((kind) => !CAR_KINDS[kind].moto && !CAR_KINDS[kind].rig);
   // Lamp: as Ann Arbor's far fleet (opts.far): the near fleet's radius round the player where none is drawn (or heard),
   // the gap between cars in a lane by the tier (thinner on a phone, the Xbox or the slow tier), and how far out
   const hideNear = opts.hideNear || 0;
@@ -3623,7 +4200,7 @@ function createHighwayTraffic(scene, lanes, opts = {}) {
     for (let u = rand() * 30; u < lane.len - 12; u += (24 + rand() * 50) * gapScale) {
       const h = rand();
       // Fewer vans than in town: commercial vehicles are barred from the parkways
-      const kind = h < 0.025 ? 'sports' : h < 0.31 ? 'sedan' : h < 0.39 ? 'tesla' : h < 0.43 ? 'ioniq' : h < 0.44 ? 'cybertruck' : h < 0.46 ? 'r1s' : h < 0.75 ? 'suv' : h < 0.84 ? 'minivan' : h < 0.947 ? 'pickup' : h < 0.96 ? 'r1t' : 'van';
+      const kind = h < 0.025 ? 'sports' : h < 0.031 ? 'muscle' : h < 0.034 ? 'supercar' : h < 0.04 ? 'roadster' : h < 0.045 ? 'gt' : h < 0.075 ? 'coupe' : h < 0.31 ? 'sedan' : h < 0.39 ? 'evsedan' : h < 0.43 ? 'evhatch' : h < 0.44 ? 'wedgetruck' : h < 0.46 ? 'evsuv' : h < 0.75 ? 'suv' : h < 0.84 ? 'minivan' : h < 0.947 ? 'pickup' : h < 0.96 ? 'evpickup' : 'van';
       const entry = annArborCar(kind, Math.floor(rand() * 1000));
       const col = new THREE.Color(entry.hex);
       const spec = BODY_SPECS[kind];

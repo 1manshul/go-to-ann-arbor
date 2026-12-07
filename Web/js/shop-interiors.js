@@ -7,6 +7,8 @@ import { cityUniforms } from './tsl-materials.js';
 import { polygonContains, polygonBoxOverlaps } from './building-collision.js';
 import { SHOP_TYPES, SHOP_CUISINES, SHOP, shopBays, shopOutlines, shopHour, shopOpenShares, bayDoorLeft, markBayRoom, shopLookOf } from './shop-types.js';
 import { shopKit, kitVariants, STYLES, FLOORS, WALLS, H0, D0, HT } from './shop-kits.js';
+import { festive, menorahNight } from './holidays.js';
+import { holidayKit, treeSpot } from './shop-holiday.js';
 import { PersonCrowd, PersonRig } from './pedestrians.js';
 import { LIFE } from './street-life.js';
 
@@ -458,10 +460,11 @@ export function createShopInteriors(group) {
   if (!rooms.length) { cityUniforms.uShopGlass.value = 0; return idle; }
   const roomMaterial = createRoomMaterial();
   const kinds = new Map(); // name -> { mesh, buffer, array, count, cap }
-  function kindOf(name) {
+  // (`holiday`: decorations, shop-holiday.js)
+  function kindOf(name, holiday = false) {
     let k = kinds.get(name);
     if (k) return k;
-    const kit = shopKit(name), cap = kitVariants(name.split('~')[0]) > 1 ? 16 : 28;
+    const kit = holiday ? holidayKit(name.slice(8)) : shopKit(name), cap = holiday ? BUDGET.rooms : kitVariants(name.split('~')[0]) > 1 ? 16 : 28;
     const g = new THREE.InstancedBufferGeometry();
     for (const a of ['position', 'normal', 'color', 'aux']) g.setAttribute(a, kit.geometry.getAttribute(a));
     const array = new Float32Array(cap * STRIDE);
@@ -482,6 +485,31 @@ export function createShopInteriors(group) {
     return k;
   }
   kindOf('restaurant');
+  // what a business puts up before Christmas: most some boughs along the window, many a tree where the room has a clear
+  // place for one, some a wreath in the glass
+  function decorOf(r, k) {
+    const night = menorahNight(), key = (festive() ? 10 : 0) + night;
+    if (r.decor && r.decorKey === key) return r.decor;
+    r.decorKey = key;
+    const h = hash(r.bay.sign * 0.731 + r.bay.biz, 31.7), w = hash(r.bay.biz, 47.1 + r.bay.col), out = r.decor = [];
+    const mate = r.mirror > 0 ? r.leftMate : r.rightMate; // (its bay before this one)
+    // (a few keep Hanukkah, its eight nights only: holidays.js)
+    if (h > 0.91) {
+      if (!night) return out;
+      out.push('holiday:blue');
+      const x = mate ? null : treeSpot(r.kitName, k.kit);
+      if (x != null) out.push(`holiday:menorah@${x}@${night}@${r.mirror < 0 ? 1 : 0}`);
+      return out;
+    }
+    if (!festive()) return out;
+    if (h < 0.7) out.push('holiday:garland');
+    // (a tree in about one shop in six; the rest a garland, a wreath or nothing)
+    const at = h < 0.13 || h > 0.86 ? treeSpot(r.kitName, k.kit) : null;
+    // (one to a business, not one a bay)
+    if (at != null && !mate) out.push('holiday:tree@' + at);
+    else if (w < 0.35) out.push('holiday:wreath');
+    return out;
+  }
 
   // the panes
   const PANES = BUDGET.rooms;
@@ -599,6 +627,10 @@ export function createShopInteriors(group) {
       a[o + 8] = r.height; a[o + 9] = open; a[o + 10] = r.hideLeft; a[o + 11] = r.hideRight;
       a[o + 12] = r.wall; a[o + 13] = r.floor; a[o + 14] = r.accent; a[o + 15] = r.light;
       a[o + 16] = 1.7 * r.day; a[o + 17] = 1.15 * r.night; a[o + 18] = r.floorKind; a[o + 19] = r.wallKind;
+      if (festive() || menorahNight()) for (const name of decorOf(r, k)) {
+        const d = kindOf(name, true);
+        if (d.count < d.cap) d.array.set(a.subarray(o, o + STRIDE), d.count++ * STRIDE);
+      }
       const q = nPanes++ * 8;
       paneArray[q] = r.x; paneArray[q + 1] = r.y - 0.05; paneArray[q + 2] = r.z; paneArray[q + 3] = r.bay.width;
       paneArray[q + 4] = r.ux; paneArray[q + 5] = r.uz; paneArray[q + 6] = Math.min(2.8, r.height - 0.15); paneArray[q + 7] = 0;

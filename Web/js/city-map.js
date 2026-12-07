@@ -101,7 +101,7 @@ const MAP = {
   landmarkEdge: 'rgba(255, 255, 255, 0.38)',
   mainRoads: '#3a434f',
   highway: '#b27a35',
-  route: '#ffc21a',
+  route: '#ffcb05', // maize
   bike: '#43d17f', // bike lanes, shown while cycling
   bikeStrong: '#0fa04f', // protected and buffered bike lanes
   bikePath: '#2fa565',
@@ -109,7 +109,7 @@ const MAP = {
   b2bCore: 'rgba(255, 226, 196, 0.85)',
   search: '#5fd0ff',
   halo: 'rgba(8, 11, 15, 0.9)',
-  limits: 'rgba(255, 214, 150, 0.6)' // the City of Ann Arbor's official limits, dashed
+  limits: 'rgba(255, 214, 150, 0.6)' // the City of Ann Arbor's official limits (no longer drawn: their township islands and strips cluttered the map)
 };
 
 // Landmarks modelled by landmarks.js on their real OpenStreetMap lots (outlined in amber)
@@ -531,6 +531,19 @@ function drawGolfSign(ctx, x, y, r) {
   ctx.beginPath(); ctx.moveTo(x - r * 0.14, y - r * 0.62); ctx.lineTo(x + r * 0.6, y - r * 0.38); ctx.lineTo(x - r * 0.14, y - r * 0.12); ctx.closePath(); ctx.fill();
 }
 
+// a fishing spot (fishing-play.js): a blue disc with a white fish swimming right, dark-rimmed like the other signs
+function drawFishSign(ctx, x, y, r) {
+  ctx.fillStyle = MAP.halo;
+  ctx.beginPath(); ctx.arc(x, y, r + 1.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1c7ed6';
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.ellipse(x + r * 0.12, y, r * 0.48, r * 0.27, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x - r * 0.28, y); ctx.lineTo(x - r * 0.68, y - r * 0.3); ctx.lineTo(x - r * 0.68, y + r * 0.3); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#1c7ed6';
+  ctx.beginPath(); ctx.arc(x + r * 0.36, y - r * 0.06, Math.max(0.6, r * 0.07), 0, Math.PI * 2); ctx.fill();
+}
+
 // Lamp: the cruiser chasing the player (main.js sets `pursuer` from traffic.js): a dot flashing red and blue in a dark ring
 function drawPolice(ctx, x, y, r) {
   const red = Math.floor(performance.now() / 250) % 2 === 0;
@@ -648,7 +661,7 @@ function findRoute(fx, fz, tx, tz) {
   return [{ x: fx, z: fz }, ...(mid || []), { x: tx, z: tz }];
 }
 
-// GPS route from the player to the waypoint (world points, `findRoute`): taxi yellow on a dark casing
+// GPS route from the player to the waypoint (world points, `findRoute`): maize on a dark casing
 function drawRoute(ctx, pts, toX, toY, width) {
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -662,7 +675,7 @@ function drawRoute(ctx, pts, toX, toY, width) {
   ctx.stroke();
 }
 
-// Waypoint: a taxi-yellow target
+// Waypoint: a maize target
 function drawWaypoint(ctx, x, y, r) {
   ctx.fillStyle = MAP.halo;
   ctx.beginPath();
@@ -1051,7 +1064,16 @@ class CityMapSystem {
 
   // Teleports to a point on the full map, clearing any GPS route (you're there)
   teleportAt(mx, my, w, h) {
-    const wPos = this.clampToTown(this.screenToWorld(mx, my, w, h));
+    let wPos = this.clampToTown(this.screenToWorld(mx, my, w, h));
+    // a fishing spot's sign tapped: right onto the spot (main.js stands you there on foot, facing the water)
+    const r = 12 / this.viewZoom;
+    let spot = null, best = r;
+    for (const l of LANDMARKS) {
+      if (l.art !== 'fish') continue;
+      const d = Math.hypot(l.x - (this.viewCenterX + (mx - w * 0.5) / this.viewZoom), l.z - (this.viewCenterZ + (my - h * 0.5) / this.viewZoom));
+      if (d < best) { best = d; spot = l; }
+    }
+    if (spot) wPos = { x: spot.x, z: spot.z };
     this.waypoint = null;
     if (this.onTeleport) this.onTeleport(wPos.x, wPos.z);
     this.renderFullMap();
@@ -1421,13 +1443,6 @@ class CityMapSystem {
     ctx.lineWidth = Math.max(px(isMinimap ? 2.4 : 1.6), 14);
     ctx.stroke(L.highways);
 
-    // 9. The city limits, dashed
-    ctx.strokeStyle = MAP.limits;
-    ctx.lineWidth = Math.max(px(isMinimap ? 1.4 : 1.8), 3);
-    ctx.setLineDash([Math.max(px(8), 14), Math.max(px(6), 10)]);
-    ctx.stroke(L.limits);
-    ctx.setLineDash([]);
-
     // 10. Search highlight: every stretch of the matching streets
     if (this.searchPath && !isMinimap) {
       ctx.strokeStyle = MAP.search;
@@ -1672,6 +1687,7 @@ class CityMapSystem {
       if (Math.abs(lx) < w * 0.48 && Math.abs(ly) < h * 0.48) {
         if (lm.art === 'tree') { drawTreeSign(ctx, lx, ly, 5); continue; }
         if (lm.art === 'golf') { drawGolfSign(ctx, lx, ly, 6); continue; }
+        if (lm.art === 'fish') { drawFishSign(ctx, lx, ly, 5); continue; }
         const r = lm.art ? 0.7 : 1;
         ctx.fillStyle = MAP.halo;
         ctx.beginPath();
@@ -1899,9 +1915,6 @@ class CityMapSystem {
       c.strokeStyle = MAP.highway;
       c.lineWidth = 1.4 / o.s;
       c.stroke(L.highways);
-      c.strokeStyle = MAP.limits;
-      c.lineWidth = 1 / o.s;
-      c.stroke(L.limits);
     }
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1958,7 +1971,7 @@ class CityMapSystem {
     const pins = [];
     // the big landmarks first, then the murals and sculptures, whose names show only once zoomed in
     // (the champion trees' badges show at every zoom, their names only zoomed in)
-    const ordered = [...LANDMARKS.filter((l) => !l.art), ...LANDMARKS.filter((l) => l.art && (s >= 0.6 || l.art === 'tree' || l.art === 'golf'))];
+    const ordered = [...LANDMARKS.filter((l) => !l.art), ...LANDMARKS.filter((l) => l.art && (s >= 0.6 || l.art === 'tree' || l.art === 'golf' || l.art === 'fish'))];
     for (const lm of ordered) {
       const lx = toX(lm.x);
       const ly = toY(lm.z);
@@ -2078,6 +2091,7 @@ class CityMapSystem {
     for (const { lm, lx, ly, showLabel } of pins) {
       const r = (lm.art ? 0.7 : 1) * ik;
       if (lm.art === 'golf') drawGolfSign(ctx, lx, ly, 8 * ik); // at every zoom
+      else if (lm.art === 'fish') drawFishSign(ctx, lx, ly, 7 * ik); // at every zoom, named once zoomed in
       else if (s < DOTS_UNDER) drawDot(ctx, lx, ly, lm.art === 'tree' ? '#43d17f' : ART_PIN[lm.art] || '#ffffff', lm.art ? 2.2 : 3);
       else if (lm.art === 'tree') drawTreeSign(ctx, lx, ly, 7 * ik);
       else {

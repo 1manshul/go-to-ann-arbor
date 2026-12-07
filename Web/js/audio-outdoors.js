@@ -46,17 +46,62 @@ function lay(d, start, n, at) {
 }
 
 const SYNTH = {
-  // rain drops on a hard surface: a little ping of a few kHz each, many a second, some big
-  patter(ctx) {
-    return loopBuffer(ctx, 4, (d, r) => {
+  // rain falling all round: a soft wash (noise, its highs eased off) under a dense crackle of tiny drop impacts, each a
+  // millisecond or two of noise, most of them faint, a few big; a slow swell and ebb as the shower thickens and thins
+  // (Lamp: noise only, no tones: drops rung as little sine pings sounded like a dripping tap, or beeps)
+  rain(ctx) {
+    return loopBuffer(ctx, 8, (d, r) => {
       const rnd = random(71);
-      const count = 4 * 140;
+      let lp = 0;
+      for (let i = 0; i < d.length; i++) {
+        const w = rnd() * 2 - 1;
+        lp += (w - lp) * 0.18;
+        d[i] = lp * 0.9 + w * 0.12;
+      }
+      const count = 8 * 1100;
       for (let i = 0; i < count; i++) {
-        const start = Math.floor(rnd() * d.length), f = 1400 + rnd() * 3600, decay = 260 + rnd() * 700;
-        const a = rnd() ** 2.2 * (rnd() < 0.08 ? 2.5 : 1), n = Math.floor(r * 0.03);
-        lay(d, start, n, (j) => { const t = j / r; return a * Math.exp(-t * decay) * (Math.sin(TAU * f * t) + (rnd() * 2 - 1) * 0.4 * Math.exp(-t * 2000)); });
+        const start = Math.floor(rnd() * d.length), decay = 1800 + rnd() * 3500, n = Math.floor(r * 0.004);
+        const a = rnd() ** 3 * (rnd() < 0.03 ? 3 : 1) * 1.6;
+        let f = 0;
+        const k = 0.35 + rnd() * 0.5; // (some drops dull, some bright)
+        lay(d, start, n, (j) => { f += ((rnd() * 2 - 1) - f) * k; return a * f * Math.exp(-j / r * decay); });
+      }
+      for (let i = 0; i < d.length; i++) {
+        const t = i / d.length;
+        d[i] *= 0.82 + 0.12 * Math.sin(TAU * t) + 0.06 * Math.sin(TAU * 3 * t + 1.3);
+      }
+    }, 0.2);
+  },
+  // rain on a car's roof, heard inside: a close, dull drumming, hundreds of soft thumps a second on the sheet metal,
+  // each a few hundredths of a second of muffled noise, with a low rumble under it
+  roof(ctx) {
+    return loopBuffer(ctx, 6, (d, r) => {
+      const rnd = random(23);
+      let br = 0;
+      for (let i = 0; i < d.length; i++) { br = br * 0.995 + (rnd() * 2 - 1) * 0.06; d[i] = br * 0.5; }
+      const count = 6 * 520;
+      for (let i = 0; i < count; i++) {
+        const start = Math.floor(rnd() * d.length), decay = 140 + rnd() * 260, n = Math.floor(r * 0.03);
+        const a = (0.25 + rnd() ** 2 * 0.75) * (rnd() < 0.05 ? 2.2 : 1);
+        const k = 0.06 + rnd() * 0.1;
+        let f = 0;
+        lay(d, start, n, (j) => { f += ((rnd() * 2 - 1) - f) * k; return a * f * Math.exp(-j / r * decay) * Math.min(1, j / 12); });
       }
     }, 0.18);
+  },
+  // drops off the leaves under the trees: scattered soft ticks, now and then a fat one
+  patter(ctx) {
+    return loopBuffer(ctx, 5, (d, r) => {
+      const rnd = random(31);
+      const count = 5 * 70;
+      for (let i = 0; i < count; i++) {
+        const start = Math.floor(rnd() * d.length), decay = 400 + rnd() * 900, n = Math.floor(r * 0.012);
+        const a = rnd() ** 2 * (rnd() < 0.1 ? 2.4 : 1);
+        const k = 0.2 + rnd() * 0.4;
+        let f = 0;
+        lay(d, start, n, (j) => { f += ((rnd() * 2 - 1) - f) * k; return a * f * Math.exp(-j / r * decay); });
+      }
+    }, 0.16);
   },
   // dog-day cicadas: a few insects each buzzing a whine around 5 kHz, pulsed fast, swelling up and dying away
   cicada(ctx) {
@@ -326,13 +371,14 @@ class OutdoorsAudio {
     // rain: the hiss of it on everything, muffled inside the car, where the roof's patter is loud instead; under the
     // trees the leaves' drip; a brighter hiss over open water
     const rain = clamp(s.rain);
-    const hiss = this.setBed('rainHiss', rain * (0.05 + 0.05 * s.storm) * (1 - inCar * 0.55) * high, now,
-      () => this.bed('rainHiss', 'noise', [['highpass', 420, 0.5], ['lowpass', 6500, 0.4]], { stereo: true }));
-    if (hiss) for (const fs of hiss.filters) fs[1].frequency.setTargetAtTime(inCar ? 1300 : 6500, now, 0.2);
-    const patter = rain * (inCar ? 0.32 : 0.05 + 0.12 * clamp(s.canopy)) * high;
-    const pv = this.setBed('rainPatter', patter, now,
-      () => this.bed('rainPatter', 'patter', [['bandpass', 2600, 0.5]], { stereo: true }));
-    if (pv) for (const src of pv.sources) src.playbackRate.setTargetAtTime(inCar ? 0.62 : 1, now, 0.2);
+    const hiss = this.setBed('rainHiss', rain * (0.11 + 0.08 * s.storm) * (1 - inCar * 0.6) * high, now,
+      () => this.bed('rainHiss', 'rain', [['highpass', 260, 0.5], ['lowpass', 7000, 0.5]], { stereo: true }));
+    if (hiss) for (const fs of hiss.filters) fs[1].frequency.setTargetAtTime(inCar ? 1100 : 7000, now, 0.2);
+    // on the roof over them in the car
+    this.setBed('rainRoof', rain * inCar * (0.3 + 0.12 * s.storm) * high, now,
+      () => this.bed('rainRoof', 'roof', [['lowpass', 2400, 0.5]], { stereo: true }));
+    this.setBed('rainPatter', rain * (1 - inCar) * 0.1 * clamp(s.canopy) * high, now,
+      () => this.bed('rainPatter', 'patter', [['bandpass', 2000, 0.4]], { stereo: true }));
     const onWater = s.water ? clamp(1 - s.water.distance / 40) : 0;
     this.setBed('rainWater', rain * onWater * 0.05 * (1 - inCar * 0.7), now,
       () => this.bed('rainWater', 'noise', [['highpass', 2600, 0.6], ['lowpass', 9000, 0.4]], { stereo: true, rate: 0.8 }));

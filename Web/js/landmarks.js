@@ -6,9 +6,9 @@ import { buildMoreLandmarks } from './more-landmarks.js';
 import { buildDiagM } from './diag-m.js';
 import { buildGraffitiAlley } from './graffiti-alley.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
-import { STADIUM, N, radiiAt, setWallTops, FIELD_Y, WALL_TOP, SEAT_TOP, RIM_Y, WALL_Y, AISLE_IN, CONCOURSE } from './stadium-shape.js';
+import { STADIUM, N, radiiAt, bowlSurface, wallTopAt, FIELD_Y, WALL_TOP, SEAT_TOP, RIM_Y, WALL_Y, AISLE_IN, CONCOURSE } from './stadium-shape.js';
 import { mergeStatic, splitByCell } from './merge-static.js';
-import { TIER } from './device-tier.js';
+import { TIER, phoneCanvas } from './device-tier.js';
 
 // Ann Arbor's landmarks are the city's own surveyed buildings (Burton Tower, Hill Auditorium, the Union...), drawn by
 // buildings.js. What the survey can't give is Michigan Stadium, "the Big House": a bowl dug into the ground, its stands
@@ -38,22 +38,9 @@ function buildBigHouse(group, colliders) {
     const a = (k / N) * Math.PI * 2;
     return [cx + Math.cos(a) * r, G + y, cz + Math.sin(a) * r];
   };
-  // the outer wall stands at least a parapet's height over the ground outside it, where the hill rises above the
-  // lowest of it (the north end, up the slope from Main St)
-  const wallTop = [];
-  for (let k = 0; k <= N; k++) {
-    const a = (k / N) * Math.PI * 2, r = radiiAt(a)[1] + 4;
-    wallTop.push(Math.max(WALL_Y, groundHeight(cx + Math.cos(a) * r, cz + Math.sin(a) * r) - G + 1.6));
-  }
-  // smoothed round the ring (the ground's bumps would make it a sawtooth)
-  const raw = wallTop.slice(0, N);
-  for (let k = 0; k <= N; k++) {
-    let sum = 0;
-    for (let d = -8; d <= 8; d++) sum += raw[(k + d + N) % N];
-    wallTop[k] = Math.max(WALL_Y, sum / 17);
-  }
-  // the parapet walked and driven on (carSurface) is this stone's top
-  setWallTops(wallTop);
+  // Lamp: the outer wall is a low stone curb, a car's to hop: 0.4 m over the concourse, which rises to meet the apron
+  // outside where the hill stands higher (terrain.js digBowl works it out: stadium-shape.js wallTopAt)
+  const wallTop = Array.from({ length: N + 1 }, (_, k) => wallTopAt((k / N) * Math.PI * 2));
   for (let k = 0; k < N; k++) {
     const k1 = k + 1, wy0 = wallTop[k], wy1 = wallTop[k1];
     const [i0, o0] = radiiAt((k / N) * Math.PI * 2), [i1, o1] = radiiAt((k1 / N) * Math.PI * 2);
@@ -75,9 +62,9 @@ function buildBigHouse(group, colliders) {
     // the halo: blue fascia with a maize stripe over the top row, then the concourse to the outer wall
     quad(at(k, e0, SEAT_TOP), at(k1, e1, SEAT_TOP), at(k1, e1, RIM_Y - 0.15), at(k, e0, RIM_Y - 0.15), blue);
     quad(at(k, e0, RIM_Y - 0.15), at(k1, e1, RIM_Y - 0.15), at(k1, e1, RIM_Y), at(k, e0, RIM_Y), maize);
-    quad(at(k, e0, RIM_Y), at(k1, e1, RIM_Y), at(k1, o1 - 0.6, RIM_Y), at(k, o0 - 0.6, RIM_Y), concrete);
-    // the outer wall: a stone parapet over brick, down to the ground (and a little under it, on a slope)
-    quad(at(k, o0 - 0.6, RIM_Y), at(k1, o1 - 0.6, RIM_Y), at(k1, o1 - 0.6, wy1), at(k, o0 - 0.6, wy0), brick);
+    quad(at(k, e0, RIM_Y), at(k1, e1, RIM_Y), at(k1, o1 - 0.6, wy1 - 0.4), at(k, o0 - 0.6, wy0 - 0.4), concrete);
+    // the outer wall: a stone curb over brick, down to the ground (and a little under it, on a slope)
+    quad(at(k, o0 - 0.6, wy0 - 0.4), at(k1, o1 - 0.6, wy1 - 0.4), at(k1, o1 - 0.6, wy1), at(k, o0 - 0.6, wy0), stone);
     quad(at(k, o0 - 0.6, wy0), at(k1, o1 - 0.6, wy1), at(k1, o1, wy1), at(k, o0, wy0), stone);
     quad(at(k, o0, wy0), at(k1, o1, wy1), at(k1, o1, wy1 - 0.7), at(k, o0, wy0 - 0.7), stone);
     quad(at(k, o0, wy0 - 0.7), at(k1, o1, wy1 - 0.7), at(k1, o1, -3), at(k, o0, -3), brick);
@@ -141,7 +128,7 @@ function buildBigHouse(group, colliders) {
     g.strokeText('MICHIGAN', 1024, 160, 1960);
     g.fillStyle = '#ffcb05';
     g.fillText('MICHIGAN', 1024, 160, 1960);
-    const tex = new THREE.CanvasTexture(cv);
+    const tex = new THREE.CanvasTexture(phoneCanvas(cv)); // (half its size on a phone)
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 8;
     // (cut out, not blended: a blended decal on the field didn't show over the end zone)
@@ -259,8 +246,21 @@ function buildBigHouse(group, colliders) {
     const xb = (d0, d1, ya, yb, za, zb, col, m = SB.stone) => SB.box(X(d0), X(d1), G + ya, G + yb, za, zb, col, m);
     // the body, and its flat roof
     xb(0, t.depth, y0, t.top, z0, z1, BRICK);
-    // solid to a car driving round the top of the stands (one passing under its overhang clears it)
-    colliders.push({ minX: Math.min(innerX, outerX), maxX: Math.max(innerX, outerX), minZ: z0, maxZ: z1, minY: G + y0, maxY: G + t.top, solid: true });
+    // Lamp: closed underneath, down to the stands: a brick wall along its field face and across both ends (a car or
+    // the camera went through the gap under it and the stair cores drawn down into it), and solid from the ground up
+    const under = (x, z) => (bowlSurface(x, z) ?? -3) - 0.4;
+    for (let z = z0; z < z1 - 0.01; z += 2) {
+      const zb = Math.min(z1, z + 2), x = X(t.depth);
+      xb(t.depth - 0.3, t.depth, Math.min(under(x, z), under(x, zb)), y0 + 0.05, z, zb, BRICK_DARK);
+    }
+    for (let d = 0; d < t.depth - 0.01; d += 2) {
+      const db = Math.min(t.depth, d + 2);
+      for (const [za, zb] of [[z0, z0 + 0.3], [z1 - 0.3, z1]]) {
+        const zm = (za + zb) / 2;
+        xb(d, db, Math.min(under(X(d), zm), under(X(db), zm)), y0 + 0.05, za, zb, BRICK);
+      }
+    }
+    colliders.push({ minX: Math.min(innerX, outerX), maxX: Math.max(innerX, outerX), minZ: z0, maxZ: z1, minY: G - 3, maxY: G + t.top, solid: true });
     // the field side's tiers
     let prevTop = y0;
     for (const [ga, gb, proj] of t.tiers) {
@@ -362,7 +362,7 @@ function buildBigHouse(group, colliders) {
   cx2.font = '900 250px "Helvetica Neue", Helvetica, Arial, sans-serif';
   cx2.textAlign = 'center'; cx2.textBaseline = 'middle';
   cx2.fillText('GO BLUE', 620, 212, 1100);
-  const screenTex = new THREE.CanvasTexture(cv);
+  const screenTex = new THREE.CanvasTexture(phoneCanvas(cv));
   screenTex.colorSpace = THREE.SRGBColorSpace;
   screenTex.anisotropy = 8;
   const screenMat = new THREE.MeshBasicNodeMaterial({ map: screenTex });
@@ -379,7 +379,7 @@ function buildBigHouse(group, colliders) {
     bx.closePath();
     bx.fillStyle = '#ffcb05'; bx.fill();
   }
-  const backTex = new THREE.CanvasTexture(bv);
+  const backTex = new THREE.CanvasTexture(phoneCanvas(bv));
   backTex.colorSpace = THREE.SRGBColorSpace;
   backTex.anisotropy = 8;
   const backMat = new THREE.MeshStandardNodeMaterial({ map: backTex, roughness: 0.55 });

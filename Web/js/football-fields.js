@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { log } from '../lamp-game.js';
-import { setOnTerrain } from './terrain.js';
+import { setOnTerrain, drawOver } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
 
 // Lamp: the high schools' football fields (OpenStreetMap's leisure=pitch sport=american_football, each the stadium
@@ -141,10 +141,8 @@ function createFootballFields(group) {
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
   g.computeVertexNormals();
-  const mat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.95 });
-  mat.polygonOffset = true;
-  mat.polygonOffsetFactor = -2;
-  mat.polygonOffsetUnits = -4;
+  // over the lawn, the more so the flatter it's seen, so the grass doesn't flicker through the track far off
+  const mat = drawOver(new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.95 }));
   const ground = new THREE.Mesh(g, mat);
   ground.name = 'FootballGround';
   ground.receiveShadow = true;

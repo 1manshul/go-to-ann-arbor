@@ -17,6 +17,10 @@ function dayOfYear(ymd) {
 }
 const seasonDay = () => dayOfYear(askedYMD || annArborDate());
 
+// The date itself, 'YYYY-MM-DD', and the hour there (a date asked for has none)
+const seasonDate = () => askedYMD || annArborDate();
+const seasonHour = () => askedYMD ? null : +new Date().toLocaleTimeString('en-GB', { timeZone: 'America/Detroit', hour: '2-digit', hourCycle: 'h23' }).slice(0, 2);
+
 let current = seasonDay();
 const listeners = [];
 // `fn(day)` now and on each new day
@@ -33,4 +37,4 @@ function refreshSeason() {
   return true;
 }
 
-export { onSeason, refreshSeason, seasonDay, dayOfYear };
+export { onSeason, refreshSeason, seasonDay, seasonDate, seasonHour, dayOfYear };

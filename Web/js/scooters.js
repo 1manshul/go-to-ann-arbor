@@ -266,7 +266,7 @@ function createScooters(group) {
   function nearest(x, z, reach, facing = () => 1) {
     let best = null, score = Infinity;
     for (const s of spots) {
-      if (s.fly || s.down) continue;
+      if (s.fly) continue; // (one knocked over is stood up and ridden off as well)
       const d = Math.hypot(s.x - x, s.z - z);
       if (d >= reach) continue;
       const sc = (d / reach) * facing(s.x, s.z);

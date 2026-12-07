@@ -5,6 +5,8 @@
 // (GEO.roads), 3 mm over it and cut along the same triangles of the ground (main.js setOnTerrain), so the road's
 // paint, 5 mm up, still lies on top.
 import * as THREE from 'three/webgpu';
+import { drawOver } from './terrain.js';
+import { ROAD_LAYER_PULL } from './ground-lifts.js';
 import { GEO } from './city-geodata.js';
 import { BRICK_STREETS, CONCRETE_STREETS } from './brick-streets-data.js';
 
@@ -146,8 +148,9 @@ function paving(ways, tex, tileU, tileV, name) {
   geo = geo.toNonIndexed();
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 3).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
   geo.computeBoundingSphere();
-  // (pulled a little forward of the road it lies on; the paint is pulled further, so it stays on top)
-  const mat = new THREE.MeshStandardNodeMaterial({ map: tex, roughness: 0.86, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  // (drawn nearer than the asphalt under it, more so the flatter it's seen, so the road doesn't flicker through it far
+  // off; the paint is pulled further, so it stays on top: ROAD_LAYER_PULL, ground-lifts.js)
+  const mat = drawOver(new THREE.MeshStandardNodeMaterial({ map: tex, roughness: 0.86 }), ROAD_LAYER_PULL.paving);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = name;
   mesh.receiveShadow = true;

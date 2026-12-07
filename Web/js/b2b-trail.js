@@ -6,7 +6,7 @@ import { splitByCell } from './merge-static.js';
 import { nearestRoads } from './city-config.js';
 import { GEO } from './city-geodata.js';
 import { LIFT } from './ground-lifts.js';
-import { TIER } from './device-tier.js';
+import { TIER, phoneCanvas } from './device-tier.js';
 import { B2B_ROUTE, b2bPlaces, b2bMiles, placesFrom } from './b2b-route.js';
 
 // Lamp: the Border to Border Trail's own look (b2b-route.js, OpenStreetMap's route relation 38467), over the paths
@@ -417,7 +417,7 @@ function buildB2BTrail(group) {
       prev = cur;
     }
   }
-  const atlasTex = new THREE.CanvasTexture(atlas);
+  const atlasTex = new THREE.CanvasTexture(phoneCanvas(atlas)); // (half its size on a phone)
   atlasTex.colorSpace = THREE.SRGBColorSpace;
   atlasTex.anisotropy = 8;
   if (plates.length) {

@@ -4,6 +4,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { log, save, load } from '../lamp-game.js';
 import { groundHeight, drapeGeometry, drawOver } from './terrain.js';
 import { AIRPORT } from './airport-data.js';
+import { color as tslColor, smoothstep } from 'three/tsl';
+import { treeWind, cityUniforms } from './tsl-materials.js';
 import {
   buildHelicopterBodyGeometry, buildHelicopterMainRotorGeometry, buildHelicopterTailRotorGeometry, createLoftedHelicopterMaterial
 } from './helicopter.js';
@@ -607,21 +609,26 @@ function createAirport(group) {
     group.add(sign);
   }
 
-  // the windsocks: a pole and an orange sock blowing with the flags' wind
+  // the windsocks: a pole and an orange sock blowing with the trees' wind (tsl-materials.js treeWind, the airport's
+  // own report), turned downwind and hanging limp in a calm each frame (update)
   const W = AIRPORT.windsocks, poles = [], socks = [];
+  const sockGeo = new THREE.CylinderGeometry(0.45, 0.22, 3.2, 10, 1, true).rotateZ(Math.PI / 2).translate(1.7, 0, 0);
+  const sockMat = new THREE.MeshStandardNodeMaterial({ color: 0xff6a1a, roughness: 0.8, side: THREE.DoubleSide });
   for (let i = 0; i < W.length; i += 2) {
     const x = W[i], z = W[i + 1], g = groundHeight(x, z);
     poles.push(new THREE.CylinderGeometry(0.07, 0.09, 6, 6).translate(x, g + 3, z).toNonIndexed());
-    const sock = new THREE.CylinderGeometry(0.45, 0.22, 3.2, 10, 1, true).rotateZ(Math.PI / 2).translate(1.7, 0, 0);
-    sock.rotateY(0.6).translate(x, g + 5.7, z);
-    socks.push(sock.toNonIndexed());
-  }
-  addSolid(poles, 0xd8d8d4, 'AirportWindsockPoles', 0.3);
-  if (socks.length) {
-    const m = new THREE.Mesh(merged(socks), new THREE.MeshStandardNodeMaterial({ color: 0xff6a1a, roughness: 0.8, side: THREE.DoubleSide }));
+    const m = new THREE.Mesh(sockGeo, sockMat);
     m.name = 'AirportWindsocks';
+    m.position.set(x, g + 5.7, z);
+    m.rotation.y = 0.6;
+    socks.push(m);
     group.add(m);
   }
+  addSolid(poles, 0xd8d8d4, 'AirportWindsockPoles', 0.3);
+  const blowSocks = () => {
+    const d = treeWind.dir.value, k = Math.min(1, treeWind.strength.value);
+    for (const m of socks) m.rotation.set(0, Math.atan2(-d.y, d.x), -(1 - k) * 1.1);
+  };
 
   // the airstairs, each its own truck to drive away (where they were left is kept with the game's saves); drawn as
   // instances, one draw per part for all of them, a truck standing empty (held, or left out) shrunk to nothing
@@ -888,8 +895,8 @@ function createAirport(group) {
   const glow = (geos, color, name, strength) => {
     if (!geos.length) return;
     const m = new THREE.MeshStandardNodeMaterial({ color, roughness: 0.3 });
-    m.emissive = new THREE.Color(color);
-    m.emissiveIntensity = strength;
+    // lit from dusk to dawn, as the field's lights are: dark lenses by day (the city's glow, lighting.js)
+    m.emissiveNode = tslColor(color).mul(strength).mul(smoothstep(0.5, 1.1, cityUniforms.uInteriorGlow));
     const geo = merged(geos);
     if (!geo) return;
     const mesh = new THREE.Mesh(geo, m);
@@ -988,6 +995,7 @@ function createAirport(group) {
   // airstairs the player left standing somewhere else
   // `cam2`: the second player's camera in split screen, whose half shows the field when they're near it
   function update(dt, cam, cam2 = null) {
+    if (socks.length) blowSocks();
     const offOf = (c) => Math.hypot(c.x - AIRFIELD_CENTRE.x, c.z - AIRFIELD_CENTRE.z);
     const off = cam ? Math.min(offOf(cam), cam2 ? offOf(cam2) : Infinity) : 0;
     const away = off > 1800;
@@ -1002,8 +1010,10 @@ function createAirport(group) {
     if (away !== far) {
       far = away;
       showFleet();
-      for (const m of stairMeshes) m.visible = !far;
     }
+    // the airstairs are drawn near the field, and from anywhere near one the player left standing somewhere else
+    const stairsShown = !far || stairs.some((s, i) => !s.blocked && i !== heldStairs && [cam, cam2].some((c) => c && Math.hypot(c.x - s.x, c.z - s.z) < 1800));
+    if (stairMeshes[0] && stairMeshes[0].visible !== stairsShown) for (const m of stairMeshes) m.visible = stairsShown;
     if (far) return;
     beacon.rotation.y += dt * 2.1;
     beacon.updateMatrixWorld(true);

@@ -275,21 +275,27 @@ function buildFreewayBarriers(group) {
     quad(kind, [c[0][0], y + h, c[0][1]], [c[1][0], y + h, c[1][1]], [c[2][0], y + h, c[2][1]], [c[3][0], y + h, c[3][1]]);
   };
   const colliders = [];
-  const solid = (a, b, across, h) => {
+  // (Lamp: each piece breakable, `give`: hit square enough and fast enough, it's knocked flat and the car goes through,
+  // slowed (breach, below); a glancing scrape along it slides off as before. The speed, m/s, a 1500 kg car breaks each
+  // kind at: the cable barrier's wires at a city pace, the guardrail's beam a little quicker, the concrete only fast)
+  const GIVE_OF = { guard: 9, cable: 6, concrete: 18 };
+  const solid = (a, b, across, h, kind) => {
     const len = Math.hypot(b.x - a.x, b.z - a.z);
     if (len < 0.2) return;
     const ux = (b.x - a.x) / len, uz = (b.z - a.z) / len, hx = len / 2, hz = across / 2;
     const cx = (a.x + b.x) / 2, cz = (a.z + b.z) / 2, ex = Math.abs(ux) * hx + Math.abs(uz) * hz, ez = Math.abs(uz) * hx + Math.abs(ux) * hz;
     colliders.push({ minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez, minY: Math.min(a.y, b.y) - 0.3, maxY: Math.max(a.y, b.y) + h,
-      obb: { cx, cz, hx, hz, cs: ux, sn: -uz }, thin: true });
+      obb: { cx, cz, hx, hz, cs: ux, sn: -uz }, thin: true, barrier: kind, give: GIVE_OF[kind], ends: [a.x, a.y, a.z, b.x, b.y, b.z], breach });
   };
-  // a run's colliders in straight pieces of up to 20 m
-  const solids = (run, across, h) => {
-    for (let i = 0; i + 1 < run.length;) {
-      let j = i + 1;
-      while (j + 1 < run.length && Math.hypot(run[j + 1].x - run[i].x, run[j + 1].z - run[i].z) < 20) j++;
-      solid(run[i], run[j], across, h);
-      i = j;
+  // a run's colliders in straight pieces of up to 6 m (what one hit breaks)
+  const solids = (run, across, h, kind) => {
+    for (let i = 0; i + 1 < run.length; i++) {
+      const a = run[i], b = run[i + 1], len = Math.hypot(b.x - a.x, b.z - a.z), n = Math.max(1, Math.ceil(len / 6));
+      for (let k = 0; k < n; k++) {
+        const f0 = k / n, f1 = (k + 1) / n;
+        const at = (f) => ({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, z: a.z + (b.z - a.z) * f });
+        solid(at(f0), at(f1), across, h, kind);
+      }
     }
   };
   const lengthOf = (run) => run.reduce((s, p, i) => s + (i ? Math.hypot(p.x - run[i - 1].x, p.z - run[i - 1].z) : 0), 0);
@@ -326,7 +332,7 @@ function buildFreewayBarriers(group) {
         quad('reflector', [rx - ux * r, h - r, rz - uz * r], [rx + ux * r, h - r, rz + uz * r], [rx + ux * r, h + r, rz + uz * r], [rx - ux * r, h + r, rz - uz * r]);
       }
     }
-    solids(run, 0.3, 0.85);
+    solids(run, 0.3, 0.85, 'guard');
   }
   // cable barrier: posts every 6 m, three cables at 0.5, 0.65 and 0.8 m
   for (const run of runs.cable) {
@@ -343,7 +349,7 @@ function buildFreewayBarriers(group) {
         box('cablePost', a.x, a.y - 0.05, a.z, (b.x - a.x) / l, (b.z - a.z) / l, 0.07, 0.07, 0.9);
       }
     }
-    solids(run, 0.2, 0.9);
+    solids(run, 0.2, 0.9, 'cable');
   }
   // concrete: the Jersey profile (city-grid.js's) both sides, its top, and its ends
   const JERSEY = [[0.3, 0], [0.3, 0.08], [0.19, 0.33], [0.08, 0.82]];
@@ -367,7 +373,7 @@ function buildFreewayBarriers(group) {
         quad('concrete', P(-w0, h0), P(w0, h0), P(w1, h1), P(-w1, h1));
       }
     }
-    solids(run, 0.6, 0.82);
+    solids(run, 0.6, 0.82, 'concrete');
   }
 
   const mats = {
@@ -379,6 +385,7 @@ function buildFreewayBarriers(group) {
     concrete: [new THREE.MeshStandardNodeMaterial({ color: 0xb8b3aa, roughness: 0.92 }), 1100]
   };
   let tris = 0;
+  const meshOf = new Map(); // `${kind}|${tile}` -> its mesh
   for (const [key, pos] of tiles) {
     const [kind] = key.split('|'), [mat, cull] = mats[kind];
     const geo = new THREE.BufferGeometry();
@@ -392,8 +399,55 @@ function buildFreewayBarriers(group) {
     mesh.userData.cullDistance = cull;
     mesh.userData.terrain = 'set'; // (laid at the ground's heights already)
     group.add(mesh);
+    // (its vertices kept here: the mesh's own copy is let go once it's on the GPU (gpu-only.js), and a broken piece bends them)
+    meshOf.set(key, { mesh, pos: geo.attributes.position.array });
     tris += pos.length / 9;
   }
+  // A piece broken through by a car going (dx, dz): no longer solid, and its beam, posts, cables or concrete laid over
+  // flat the way the car pushed it, folded down about its foot onto the ground beyond
+  const PARTS = { guard: ['beam', 'post', 'reflector'], cable: ['cable', 'cablePost'], concrete: ['concrete'] };
+  function breach(dx, dz) {
+    const c = this;
+    if (c.broken) return;
+    c.broken = true;
+    c.maxY = -Infinity;
+    const [ax, ay, az, bx, by, bz] = c.ends, o = c.obb;
+    const ux = o.cs, uz = -o.sn, len = o.hx * 2;
+    // pushed over to the side the car went
+    let nx = -uz, nz = ux;
+    if (nx * dx + nz * dz < 0) { nx = -nx; nz = -nz; }
+    const lean = c.barrier === 'concrete' ? 0.7 : 0.95;
+    const keys = new Set();
+    for (const [x, z] of [[ax, az], [bx, bz]]) keys.add(`${Math.floor(x / TILE)},${Math.floor(z / TILE)}`);
+    for (const kind of PARTS[c.barrier]) for (const t of keys) {
+      const part = meshOf.get(`${kind}|${t}`);
+      if (!part) continue;
+      const { mesh } = part, attr = mesh.geometry.attributes.position, p = part.pos;
+      let moved = false;
+      for (let i = 0; i < p.length; i += 3) {
+        const rx = p[i] - ax, rz = p[i + 2] - az;
+        const along = rx * ux + rz * uz;
+        if (along < -0.05 || along > len + 0.05) continue;
+        const across = rx * -uz + rz * ux;
+        if (Math.abs(across) > 0.9) continue;
+        const base = ay + (by - ay) * Math.max(0, Math.min(1, along / len));
+        const h = p[i + 1] - base;
+        if (h < -0.4 || h > 1.3) continue;
+        // folded down: what stood h up now lies h out, a hand's breadth off the ground
+        const up = Math.max(0, h);
+        p[i] += nx * up * lean; p[i + 2] += nz * up * lean;
+        p[i + 1] = base + 0.04 + up * (1 - lean) * 0.5 + (h < 0 ? h : 0);
+        moved = true;
+      }
+      if (!moved) continue;
+      // (sent up again whole, with new normals: the old ones' copy is gone)
+      attr.array = p;
+      attr.needsUpdate = true;
+      mesh.geometry.deleteAttribute('normal');
+      mesh.geometry.computeVertexNormals();
+    }
+  }
+
   log(`[barriers] guardrail ${(guardLen / 1000).toFixed(1)} km in ${runs.guard.length} runs, cable ${(cableLen / 1000).toFixed(1)} km, concrete ${(concreteLen / 1000).toFixed(1)} km: ${group.children.length} meshes, ${Math.round(tris / 1000)}k triangles, ${colliders.length} colliders, in ${Math.round(performance.now() - began)} ms`);
   return { colliders };
 }

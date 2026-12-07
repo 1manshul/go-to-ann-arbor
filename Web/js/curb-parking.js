@@ -19,6 +19,36 @@ const byPlace = (m) => { const v = Math.sin(Math.round(m[0] / 40) * 12.9898 + Ma
 // a bike lane's room along the curb on side 1 (right) or 2 (left), as road-network.js lanesOf gives it
 const bikeRoom = (bike, side) => !(bike & side) || bike & 128 ? 0 : (bike & 512 ? 3 : 1.7) + (bike & 48 ? 0.9 : bike & 64 ? 0.6 : 0);
 
+// Whether a one-way link is half of a street split round a splitter island (a roundabout's approach): a one-way of the
+// same name going the other way, near enough its middle for the two roadways to lie 2.4 m or more over each other: a lane
+// along each one's curbs would stand in the other's way
+let oneWays = null;
+function isSplit(link) {
+  if (!link.dir || !link.ends) return false;
+  if (!oneWays) {
+    oneWays = new Map();
+    const G = GEO.roadGraph, N = G.nodes;
+    for (const [a, b, ni, w, , dir, flat] of G.links) {
+      const name = G.names[ni];
+      if (!dir || !TOWN_METERED.test(name || '')) continue;
+      const pts = [N[a * 2], N[a * 2 + 1], ...flat, N[b * 2], N[b * 2 + 1]];
+      for (let i = 2; i < pts.length; i += 2) {
+        const dx = pts[i] - pts[i - 2], dz = pts[i + 1] - pts[i - 1], L2 = dx * dx + dz * dz;
+        if (!L2) continue;
+        if (!oneWays.has(name)) oneWays.set(name, []);
+        oneWays.get(name).push({ x: pts[i - 2], z: pts[i - 1], dx: dx * dir, dz: dz * dir, sx: dx, sz: dz, L2, w });
+      }
+    }
+  }
+  const [p, q] = link.ends, hx = (q[0] - p[0]) * link.dir, hz = (q[1] - p[1]) * link.dir, H = Math.hypot(hx, hz);
+  const x = (p[0] + q[0]) / 2, z = (p[1] + q[1]) / 2;
+  return (oneWays.get(link.name) || []).some((o) => {
+    if ((o.dx * hx + o.dz * hz) / (Math.sqrt(o.L2) * H || 1) > -0.8) return false;
+    const t = Math.max(0, Math.min(1, ((x - o.x) * o.sx + (z - o.z) * o.sz) / o.L2));
+    return Math.hypot(x - o.x - o.sx * t, z - o.z - o.sz * t) < (link.w + o.w) / 2 - PARK_W;
+  });
+}
+
 // The parking lane's width on the street's right and left as drawn, from the link's bits (1 right, 2 left). A side whose
 // bike lane is separated from traffic (flex posts 32, a curb 64; its bike bits 1 right, 2 left) has no parking: cars
 // would have to cross the lane and its posts to park there
@@ -31,7 +61,7 @@ function curbParking(bits, bike = 0, link = null) {
   // streets the map says nothing of are metered along every curb their width leaves room for once their travel lanes
   // (3.2 m each) and bike lanes are in: Fourth, Fifth, Division, S Ashley, William, Thompson... (TOWN_METERED), marked as
   // downtown's are; where there's room for one side only, the one away from a bike lane, or else the same all along it
-  if (!bits && link && TOWN_METERED.test(link.name || '') && inTown(link.mid) && link.cls >= 2 && link.cls <= 4) {
+  if (!bits && link && TOWN_METERED.test(link.name || '') && inTown(link.mid) && link.cls >= 2 && link.cls <= 4 && !isSplit(link)) {
     const travel = 3.2 * Math.max(link.dir ? 1 : 2, link.lanes || 0);
     const spare = link.w - bikeRoom(bike, 1) - bikeRoom(bike, 2) - travel;
     if (spare >= 2 * PARK_W) bits = 3;
@@ -49,7 +79,7 @@ function curbParking(bits, bike = 0, link = null) {
   return { right: bits & 1 ? PARK_W : 0, left: bits & 2 ? PARK_W : 0, marked };
 }
 // the link-like that curbParking reads, from a road-graph link's fields and points
-const linkOf = (w, lanes, dir, cls, pts, name = '') => ({ w, lanes, dir, cls, mid: pts[pts.length >> 1], name });
+const linkOf = (w, lanes, dir, cls, pts, name = '') => ({ w, lanes, dir, cls, mid: pts[pts.length >> 1], ends: [pts[0], pts[pts.length - 1]], name });
 
 // Every stall along every parking lane: its middle at the lane's middle (x, z), the way along the street (tx, tz),
 // toward its curb (nx, nz), and its length and the lane's width

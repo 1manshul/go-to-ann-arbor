@@ -1561,6 +1561,49 @@ function buildCityGrid(scene, yards = null) {
   const blockSidewalks = []; // { cx, cz, w, d, block } axis-aligned slabs (irregular islands: their lot cover)
   const roadSidewalks = []; // the curbs road-network.js bounds the roads with (medians go in as footprints)
   const slabGeos = [];
+  // Lamp: a paved block the railroad runs through near one of its bridges over a street (the Ann Arbor Railroad's
+  // embankment through the blocks by W Washington, W Huron and Miller) is its sidewalk ring and lawn inside, the
+  // railroad's land grass and brush as it really is, its lots and drives laid over the lawn as anywhere: one slab of
+  // sidewalk concrete to the lot line drew the embankment as white mounds either side of the street under each bridge.
+  // Only the railroad's own strip is lawn, RAIL_BAND m either side of the track through the block; the rest of the block
+  // keeps its paving as any block does (railBlock gives that line through the block, or null)
+  const railLawns = [];
+  const RAIL_BAND = 12;
+  // a polygon's part on the side of the line (ax, az) + t (ux, uz) where (x - a) x u has sign s, offset o m out from it
+  const halfPlane = (poly, ax, az, ux, uz, s, o) => {
+    const side = (p) => s * ((p.x - ax) * uz - (p.z - az) * ux) - o;
+    const out = [];
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i], q = poly[(i + 1) % poly.length], dp = side(p), dq = side(q);
+      if (dp >= 0) out.push(p);
+      if ((dp >= 0) !== (dq >= 0)) { const t = dp / (dp - dq); out.push({ x: p.x + (q.x - p.x) * t, z: p.z + (q.z - p.z) * t }); }
+    }
+    return out.length >= 3 ? out : null;
+  };
+  const railBlock = (() => {
+    const tracks = (GEO.rail?.tracks || []).map((t) => t[0]), spans = (GEO.rail?.tracks || []).filter((t) => t[1]).map((t) => t[0]);
+    const nearSpan = (x, z) => spans.some((p) => { for (let i = 0; i < p.length; i += 2) if (Math.hypot(p[i] - x, p[i + 1] - z) < 200) return true; return false; });
+    return (b) => {
+      if (b.lawn || b.median || b.park > 0.3) return null;
+      let first = null, last = null, near = false;
+      for (const p of tracks) {
+        for (let i = 0; i + 3 < p.length; i += 2) {
+          const L = Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]), n = Math.max(1, Math.ceil(L / 4));
+          for (let k = 0; k <= n; k++) {
+            const x = p[i] + (p[i + 2] - p[i]) * k / n, z = p[i + 1] + (p[i + 3] - p[i + 1]) * k / n;
+            if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ || !pointInPolygonXZ(b.poly, x, z)) continue;
+            if (nearSpan(x, z)) near = true;
+            if (!first) first = { x, z, i: p };
+            if (first.i === p) last = { x, z };
+          }
+        }
+      }
+      if (!near || !last) return null;
+      // the track's line through the block (from where it comes in to where it leaves; a block's worth of it is straight)
+      const L = Math.hypot(last.x - first.x, last.z - first.z);
+      return L < 1 ? null : { ax: first.x, az: first.z, ux: (last.x - first.x) / L, uz: (last.z - first.z) / L };
+    };
+  })();
   const blockLotGeos = [];
   const curbGeos = [];
   const SW_TOP = LIFT.slab;
@@ -1735,6 +1778,7 @@ function buildCityGrid(scene, yards = null) {
     geo.computeVertexNormals();
     return geo;
   };
+  let rb = null;
   for (const b of BLOCKS) {
     if (b.rect) {
       const slab = { cx: (b.minX + b.maxX) * 0.5, cz: (b.minZ + b.maxZ) * 0.5, w: b.maxX - b.minX, d: b.maxZ - b.minZ, block: b };
@@ -1756,6 +1800,19 @@ function buildCityGrid(scene, yards = null) {
       const bx = (b.minX + b.maxX) / 2, bz = (b.minZ + b.maxZ) / 2;
       const lotBlock = !b.lawn && !b.median && b.area > 2500 && !(bx > -600 && bx < 1800 && bz > -700 && bz < 1100);
       if (b.lawn && (b.area > 400 || byFreeway) && ringSlab(b)) { /* only its sidewalk ring */ }
+      else if ((rb = railBlock(b)) && ringSlab(b)) {
+        const lot = offsetPolygonInward(b.poly, 5.2);
+        if (lot && lot.length >= 3) {
+          const { ax, az, ux, uz } = rb;
+          // the railroad's strip lawn, the block either side of it paved
+          const strip = halfPlane(lot, ax, az, ux, uz, 1, -RAIL_BAND), lawn = strip && halfPlane(strip, ax, az, ux, uz, -1, -RAIL_BAND);
+          if (lawn) railLawns.push(lawn);
+          for (const s of [1, -1]) {
+            const pave = halfPlane(lot, ax, az, ux, uz, s, RAIL_BAND);
+            if (pave) slabGeos.push(withoutBottom(createExtrudedPolygonMesh(pave, 0.03, SW_TOP - 0.03, sidewalkMat).geometry));
+          }
+        }
+      }
       else if (lotBlock && ringSlab(b)) {
         const lot = offsetPolygonInward(b.poly, 5.2);
         if (lot && lot.length >= 3) blockLotGeos.push(withoutBottom(createExtrudedPolygonMesh(lot, 0.03, SW_TOP - 0.03, sidewalkMat).geometry));
@@ -1911,10 +1968,9 @@ function buildCityGrid(scene, yards = null) {
   // Lamp: the yards' paving and lawns (GEO's lawns and driveways, from build-annarbor.py, now read from their own files:
   // yards.js), each kind's pieces in a list: the lawns, the concrete, the blacktop, the plazas' pavers and the curb
   // cuts' ramps. Built for the whole city at once, or square by square as the player comes near when it streams.
-  const cutMat = new THREE.MeshStandardNodeMaterial({ color: 0xa29e96, roughness: 0.93, side: THREE.DoubleSide });
-  cutMat.polygonOffset = true;
-  cutMat.polygonOffsetFactor = -1;
-  cutMat.polygonOffsetUnits = -2;
+  // the curb cuts' ramps, down from the sidewalk to the street across the curb: over the slab, the drive and the street's
+  // own paving where they meet them, the more so the flatter they're seen, so neither flickers through (drawOver, terrain.js)
+  const cutMat = drawOver(new THREE.MeshStandardNodeMaterial({ color: 0xa29e96, roughness: 0.93, side: THREE.DoubleSide }));
   let plazaMat = null;
   const plazaLook = () => {
     if (!plazaMat) { plazaMat = createParkPavingMaterial(); drawOver(plazaMat); }
@@ -2014,6 +2070,7 @@ function buildCityGrid(scene, yards = null) {
     g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(bankLawn.length / 3 * 2), 2));
     mergeInto([g], cpLawnMat);
   }
+  if (railLawns.length) mergeInto(railLawns.map((r) => flatGeo([r], LAWN_Y)), cpLawnMat);
   const yardLooks = { lawn: cpLawnMat, concrete: drivewayConcreteMat, blacktop: drivewayBlacktopMat, cuts: cutMat };
   const yardLayers = [];
   if (yards) {
@@ -2068,7 +2125,7 @@ function buildCityGrid(scene, yards = null) {
     const species = kind === 0 ? (r < 0.45 ? 3 : r < 0.85 ? 4 : 2)
       : kind === 1 ? (r < 0.3 ? 3 : r < 0.55 ? 4 : r < 0.65 ? 0 : r < 0.72 ? 1 : r < 0.86 ? 6 : 2)
         : (r < 0.35 ? 3 : r < 0.55 ? 5 : r < 0.7 ? 6 : r < 0.82 ? 4 : r < 0.88 ? 1 : 2);
-    treeSites.push({ x, y: LAWN_Y, z, scale: (kind === 0 ? 1.35 : 1.15) + prand(x, z, 3) * 0.5, species, likeStreet: true });
+    treeSites.push({ x, y: LAWN_Y, z, scale: (kind === 0 ? 1.35 : 1.15) + prand(x, z, 3) * 0.5, species, likeStreet: true, wild: kind !== 2 });
   }
 
   // Park playgrounds (playgrounds.js, GEO.playgrounds)

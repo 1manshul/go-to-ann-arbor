@@ -4,6 +4,10 @@ import { Fn, attribute, color, float, mix, smoothstep, positionWorld, vertexColo
 import { nearDrop } from './cascades.js';
 import { riverbedHeight, riverDepth, waterLevel, bridgeDecks } from './terrain.js';
 import { overpassBuries } from './ground-core.js';
+import { GEO } from './city-geodata.js';
+import { createParkLawnMaterial } from './tsl-materials.js';
+import { bridgeArt, rng } from './rail-bridge-art.js';
+import { TIER } from './device-tier.js';
 
 // The Huron River and its ponds sunk into their banks (terrain.js digs the bed from data/river.bin.gz): grassy banks
 // sloping down through mud to the silt of the bed, the water lying flat at the river's level over it, and the bridges
@@ -247,10 +251,21 @@ function buildBridges(group) {
   piers = new Map();
   const decks = bridgeDecks(), colliders = [];
   if (!decks.length) return colliders;
-  const concrete = [], steel = [], wood = [], rail = [];
+  const concrete = [], steel = [], wood = [], rail = [], rust = [];
+  const steelGrey = steel;
+  // (Lamp) a railway deck over N Main (the Ann Arbor Railroad's, by the river)
+  const mains = (GEO.roads || []).filter((r) => r[0] === 'N Main St').map((r) => r[r.length - 1]);
+  const overMain = (d) => d.points.some((q) => q[5] && mains.some((m) => {
+    for (let k = 0; k + 3 < m.length; k += 2) {
+      const fx = m[k + 2] - m[k], fz = m[k + 3] - m[k + 1], L2 = fx * fx + fz * fz || 1;
+      const t = Math.max(0, Math.min(1, ((q[0] - m[k]) * fx + (q[1] - m[k + 1]) * fz) / L2));
+      if (Math.hypot(q[0] - m[k] - fx * t, q[1] - m[k + 1] - fz * t) < 10) return true;
+    }
+    return false;
+  }));
   const fb = { planks: [], beams: [], rails: [], concrete: [] }; // the footbridges' smooth parts (footbridge())
   // the streets' bridges' parts (streetBridge): concrete, the road's asphalt, steel railings and lamp posts, lamps' glass
-  const street = { concrete, asphalt: [], steel, glass: [], colliders };
+  const street = { concrete, asphalt: [], steel, glass: [], grass: [], colliders, art: bridgeArt() };
   const overpasses = { n: 0, tris: 0 }; // (Lamp: the freeways' grade separations among them, for the log)
 
   for (const d of decks) {
@@ -283,6 +298,8 @@ function buildBridges(group) {
     if (d.kind === 0) {
       // (a street's bridge is drawn whole by streetBridge, below)
     } else if (d.kind === 1) {
+      // (Lamp) the Ann Arbor Railroad's girders over N Main rust-brown as the photos show them, the rest grey steel
+      const steel = overMain(d) ? rust : steelGrey;
       along(concrete, -hw, -0.15, hw, -0.15, false);      // the deck under the ballast
       along(steel, hw, -0.15, hw, under);
       along(concrete, -hw, under, hw, under, false);
@@ -383,13 +400,16 @@ function buildBridges(group) {
     }
   }
 
+  // (Lamp) the overpasses' graffiti (streetBridge), in the bridges' paint picture (rail-bridge-art.js)
+  const graffiti = street.art.mesh();
+  if (graffiti) { graffiti.name = 'BridgeGraffiti'; group.add(graffiti); }
   if (overpasses.n) console.log(`[river] ${overpasses.n} freeway overpasses: ${Math.round(overpasses.tris / 1000)}k triangles in the bridges' merged meshes`);
   const mat = (color, rough, metal = 0) => new THREE.MeshStandardNodeMaterial({ color, roughness: rough, metalness: metal, side: THREE.DoubleSide });
   // the lamps' glass lit softly (their light is the streetlights' own, lighting.js; this is only the glow of the globe)
   const glass = new THREE.MeshStandardNodeMaterial({ color: 0xfff1d6, emissive: 0xffd9a0, emissiveIntensity: 0.9, roughness: 0.3 });
-  for (const [pos, m, name] of [[concrete, mat(0xb3ada3, 0.9), 'BridgeConcrete'], [steel, mat(0x4d5a5e, 0.6, 0.3), 'BridgeSteel'],
+  for (const [pos, m, name] of [[concrete, mat(0xb3ada3, 0.9), 'BridgeConcrete'], [steel, mat(0x4d5a5e, 0.6, 0.3), 'BridgeSteel'], [rust, mat(0x5e3523, 0.7, 0.3), 'BridgeRust'],
     [wood, mat(0x8a7356, 0.9), 'BridgeDecks'], [rail, mat(0x2f3436, 0.5, 0.4), 'BridgeRailings'],
-    [street.asphalt, mat(0x58585a, 0.92), 'BridgeRoad'], [street.glass, glass, 'BridgeLamps']]) {
+    [street.asphalt, mat(0x58585a, 0.92), 'BridgeRoad'], [street.glass, glass, 'BridgeLamps'], [street.grass, Object.assign(createParkLawnMaterial(false), { side: THREE.DoubleSide }), 'BridgeBanks']]) {
     if (!pos.length) continue;
     // in 700 m squares as the banks are, so a square out of view or far off (meshOf's cullDistance) isn't drawn
     const tiles = new Map();
@@ -402,7 +422,7 @@ function buildBridges(group) {
     for (const t of tiles.values()) {
       const mesh = meshOf(t, m, name);
       // (Lamp: a street bridge's road doesn't cast its own shadow, which banded it: the deck under it casts the bridge's)
-      mesh.castShadow = name !== 'BridgeRoad';
+      mesh.castShadow = name !== 'BridgeRoad' && name !== 'BridgeBanks';
       group.add(mesh);
     }
   }
@@ -491,7 +511,38 @@ function streetBridge(d, P, T, out) {
   const water = P.map((p) => riverDepth(p[0], p[1]) > 0.05);
   const lift = P.map((p, i) => p[3] - G[i]);
   // open under it (the water, a road or railway it crosses, or room enough), on fill, or on the ground (its ends)
-  const open = P.map((p, i) => water[i] || p[5] || p[6] || bottom[i] - G[i] > OPEN_AIR);
+  // (Lamp: not where a street's own bridge runs on its fill between its spans, terrain.js [9])
+  const open = P.map((p, i) => water[i] || p[5] || p[6] || !p[9] && bottom[i] - G[i] > OPEN_AIR);
+  // (Lamp) and open over a railway wherever its tracks pass under the deck, edge to edge: at a skew the tracks run
+  // under its edge well along from its points flagged over them, and the end of a retaining wall stood on the
+  // Ann Arbor Railroad's east track under E Stadium Blvd. The deck between two points over a track is open at both
+  if (P.some((p) => p[6])) {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const p of P) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[1]); z1 = Math.max(z1, p[1]); }
+    const segs = [];
+    for (const t of GEO.rail?.tracks || []) {
+      const q = t[0];
+      for (let k = 0; k + 3 < q.length; k += 2) {
+        if (Math.max(q[k], q[k + 2]) < x0 - hw - 5 || Math.min(q[k], q[k + 2]) > x1 + hw + 5 || Math.max(q[k + 1], q[k + 3]) < z0 - hw - 5 || Math.min(q[k + 1], q[k + 3]) > z1 + hw + 5) continue;
+        segs.push([q[k], q[k + 1], q[k + 2], q[k + 3]]);
+      }
+    }
+    const nearTrack = (x, z) => segs.some(([ax, az, bx, bz]) => {
+      const fx = bx - ax, fz = bz - az, m2 = fx * fx + fz * fz || 1, u = Math.min(1, Math.max(0, ((x - ax) * fx + (z - az) * fz) / m2));
+      return Math.hypot(x - ax - fx * u, z - az - fz * u) < 3.2;
+    });
+    for (let i = 0; i + 1 < n; i++) {
+      let hit = false;
+      for (let a = 0; a <= 1 && !hit; a += 0.25) {
+        for (let k = -1; k <= 1 && !hit; k += 0.125) {
+          const o = (hw + 0.5) * k, x = P[i][0] + (P[i + 1][0] - P[i][0]) * a - (T[i][1] + (T[i + 1][1] - T[i][1]) * a) * o;
+          const z = P[i][1] + (P[i + 1][1] - P[i][1]) * a + (T[i][0] + (T[i + 1][0] - T[i][0]) * a) * o;
+          hit = nearTrack(x, z);
+        }
+      }
+      if (hit) open[i] = open[i + 1] = true;
+    }
+  }
   const fill = P.map((p, i) => !open[i] && lift[i] > 0.15);
 
   // (Lamp) a side with no sidewalk (a freeway's, or where the map has none: d.sw, 2 its left, 1 its right) has its road
@@ -561,6 +612,21 @@ function streetBridge(d, P, T, out) {
       quad(out.concrete, at(i, hw * s, -DECK_DEPTH), atW(i, hw * s, G[i] - 0.4), atW(i + 1, hw * s, G[i + 1] - 0.4), at(i + 1, hw * s, -DECK_DEPTH));
     }
   }
+  // (Lamp) a street's own overpass (E Stadium Blvd between its spans over the tracks and S State St) runs on fill
+  // between retaining walls, the land beside it at its own grade (build-ground.py): each side's wall from the coping
+  // down to the lowest ground at its foot, wherever that's under the deck, not only where its middle stands clear
+  if (d.overpass && !d.freeway) {
+    const foot = (i, s) => Math.min(...[0.6, 2, 4].map((o) => { const [x, , z] = atW(i, (hw + o) * s, 0); return riverbedHeight(x, z); })) - 0.4;
+    for (const s of [1, -1]) {
+      for (let i = 0; i + 1 < n; i++) {
+        // (not into a span's opening: the abutment closes it there)
+        if (open[i] || open[i + 1] || gapped(d, s, P[i][2], P[i + 1][2])) continue;
+        const fa = foot(i, s), fb = foot(i + 1, s);
+        if (Math.max(P[i][3] - fa, P[i + 1][3] - fb) < 1) continue;
+        quad(out.concrete, at(i, hw * s, 0.9), atW(i, hw * s, fa), atW(i + 1, hw * s, fb), at(i + 1, hw * s, 0.9));
+      }
+    }
+  }
 
   // (Lamp) a bent's columns across the deck at point i, and whether one stands in a road passing under an overpass
   // (deck.keep: its lanes and shoulders)
@@ -569,7 +635,21 @@ function streetBridge(d, P, T, out) {
     return Array.from({ length: cols }, (_, k) => -reach + (2 * reach * k) / (cols - 1));
   };
   // (and out of any other road near it, d.crossers: a ramp running by its end at the ground)
-  const inRoadUnder = (x, z, pad = 0.6) => [...(d.keep || []), ...(d.crossers || [])].some(([ax, az, bx, bz, r]) => {
+  // (and off the tracks of a railway under it, each 2.5 m either side of its line: E Stadium Blvd's bent stood on the
+  // Ann Arbor Railroad's rails)
+  const tracks = [];
+  if (P.some((p) => p[6])) {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const p of P) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[1]); z1 = Math.max(z1, p[1]); }
+    for (const t of GEO.rail?.tracks || []) {
+      const q = t[0];
+      for (let k = 0; k + 3 < q.length; k += 2) {
+        if (Math.max(q[k], q[k + 2]) < x0 - hw || Math.min(q[k], q[k + 2]) > x1 + hw || Math.max(q[k + 1], q[k + 3]) < z0 - hw || Math.min(q[k + 1], q[k + 3]) > z1 + hw) continue;
+        tracks.push([q[k], q[k + 1], q[k + 2], q[k + 3], 2.5]);
+      }
+    }
+  }
+  const inRoadUnder = (x, z, pad = 0.6) => [...(d.keep || []), ...(d.crossers || []), ...tracks].some(([ax, az, bx, bz, r]) => {
     const fx = bx - ax, fz = bz - az, m2 = fx * fx + fz * fz || 1, u = Math.min(1, Math.max(0, ((x - ax) * fx + (z - az) * fz) / m2));
     return Math.hypot(x - ax - fx * u, z - az - fz * u) < r + pad;
   });
@@ -642,9 +722,13 @@ function streetBridge(d, P, T, out) {
     }
   }
 
+  // (Lamp) no graffiti on the overpasses over the freeways and roads: the real ones are clean in the photos
+
   // (Lamp) under an overpass's open span, off the road passing under it, the town's ground layers go down out of sight
   // (ground-core.js overpassBuries): concrete slope paving follows the ground there instead, from the road's edge up the
   // banks to the abutments, in cells about 2 m square
+  // (Lamp: grass, not concrete: the banks under a span are turf, paving only the road and its sidewalks, which keep to
+  // the ground under it; a flat grey slab with jagged edges filled every overpass from the road to its abutments)
   if (d.overpass) {
     for (let i = 0; i + 1 < n; i++) {
       const A = d.points[i], B = d.points[i + 1];
@@ -663,7 +747,7 @@ function streetBridge(d, P, T, out) {
           const corners = [pt((u + 0.5) / along, (v + 0.5) / across), pt(u / along, v / across), pt((u + 1) / along, v / across),
             pt(u / along, (v + 1) / across), pt((u + 1) / along, (v + 1) / across)];
           if (!corners.some((c) => c[1] > riverbedHeight(c[0], c[2]))) continue;
-          quad(out.concrete, pt(u / along, v / across), pt(u / along, (v + 1) / across), pt((u + 1) / along, (v + 1) / across), pt((u + 1) / along, v / across));
+          quad(out.grass, pt(u / along, v / across), pt(u / along, (v + 1) / across), pt((u + 1) / along, (v + 1) / across), pt((u + 1) / along, v / across));
         }
       }
     }
@@ -790,8 +874,10 @@ function footbridge(d, out) {
   const vertical = (g, i, o, y) => { const p = at(i, o, y); return g.rotateY(Math.atan2(F[i].x, F[i].z)).translate(p.x, p.y, p.z); };
 
   // the planks: 14 cm boards with 1.5 cm gaps, each a hair off square and its own height, end to end along the curve
-  const step = 0.155, count = Math.floor(len / step);
-  const plank = new THREE.BoxGeometry(hw * 2 - 0.04, 0.05, 0.14, 1, 1, 1);
+  // (on a phone, short of memory, boards twice as wide: half as many)
+  const wide = TIER.name === 'phone' ? 2 : 1;
+  const step = 0.155 * wide, count = Math.floor(len / step);
+  const plank = new THREE.BoxGeometry(hw * 2 - 0.04, 0.05, 0.14 * wide + 0.015 * (wide - 1), 1, 1, 1);
   for (let k = 0; k < count; k++) {
     const s = (k + 0.5) * step, i = Math.min(n - 1, Math.floor((s / len) * n)), along = s - (i / n) * len;
     const g = plank.clone().translate(0, -0.025 + ((k * 7919) % 5) * 0.002, 0).rotateY((((k * 104729) % 7) - 3) * 0.0015);
@@ -809,7 +895,7 @@ function footbridge(d, out) {
     out.beams.push(put(new THREE.BoxGeometry(hw * 2 - 0.3, 0.12, 0.1), i, 0, -0.12));
   }
   // the railings
-  const H = 1.07;
+  const H = 1.07, lean = TIER.name === 'phone';
   for (const sgn of [1, -1]) {
     const o = sgn * (hw - 0.05);
     out.rails.push(sweep(rrect(o, H, 0.12, 0.05, 0.02)));                 // the top rail
@@ -818,14 +904,14 @@ function footbridge(d, out) {
     // the posts every 2 m, rounded, with a bracket out to the handrail
     for (let k = 0; k <= Math.round(len / 2); k++) {
       const i = Math.round((k / Math.round(len / 2)) * n);
-      const post = new THREE.CylinderGeometry(0.045, 0.05, H + 0.25, 10).translate(0, (H + 0.25) / 2 - 0.25, 0);
+      const post = new THREE.CylinderGeometry(0.045, 0.05, H + 0.25, lean ? 6 : 10).translate(0, (H + 0.25) / 2 - 0.25, 0);
       out.rails.push(vertical(post, i, o + sgn * 0.02, 0));
-      out.rails.push(vertical(new THREE.SphereGeometry(0.06, 10, 6), i, o + sgn * 0.02, H + 0.03));
+      out.rails.push(vertical(new THREE.SphereGeometry(0.06, lean ? 6 : 10, lean ? 4 : 6), i, o + sgn * 0.02, H + 0.03));
       out.rails.push(put(new THREE.CylinderGeometry(0.012, 0.012, 0.1, 6).rotateZ(Math.PI / 2), i, o - sgn * 0.05, 0.92));
     }
-    // the balusters, every 11 cm
-    const bstep = 0.11, bcount = Math.floor(len / bstep);
-    const baluster = new THREE.CylinderGeometry(0.009, 0.009, H - 0.17, 6, 1, true).translate(0, (H - 0.17) / 2 + 0.165, 0);
+    // the balusters, every 11 cm (on a phone, short of memory, every 20 cm and three-sided: about 48 MB otherwise)
+    const bstep = lean ? 0.2 : 0.11, bcount = Math.floor(len / bstep);
+    const baluster = new THREE.CylinderGeometry(lean ? 0.011 : 0.009, lean ? 0.011 : 0.009, H - 0.17, lean ? 3 : 6, 1, true).translate(0, (H - 0.17) / 2 + 0.165, 0);
     for (let k = 1; k < bcount; k++) {
       const s = k * bstep, i = Math.min(n - 1, Math.floor((s / len) * n)), along = s - (i / n) * len;
       const p = at(i, o, 0).addScaledVector(F[i], along);

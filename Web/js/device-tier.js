@@ -17,8 +17,10 @@ const TIERS = {
   // the Xbox's lean city (below), held tighter still: iPhone Safari ends a page at well under 2 GB, and the whole of
   // 1 km built (and the ground cut within 10 cm) came to more than that once the drafted houses and bike routes came in.
   // Within 500 m, let go of 120 m beyond that (it crashed after a few minutes of driving keeping 300 m), the ground
-  // within 35 cm, uploads spread over frames, 1056x594, a seventh of the cars, a tenth of the people
-  phone: { name: 'phone', stream: 500, keepBeyond: 120, ground: 0.35, shadows: false, groundShade: true, mergeTrees: 60000, far: 9000, landmarkReach: 700, spreadLoads: true, warmReach: 400, shadowTile: 768, shadowFar: 110, bloom: false, antialias: false, scale: 0.55, traffic: 0.15, people: 0.1, farCut: 0.2, outskirts: true },
+  // within 35 cm, uploads spread over frames, 1056x594, a seventh of the cars, a tenth of the people. Its trees are drawn
+  // each in its own shape, not all shapes merged as on the Xbox (every tree ran every shape's corners there: 7.3M
+  // triangles a frame, against 3M so, for a hundred or so more draws)
+  phone: { name: 'phone', stream: 500, keepBeyond: 120, ground: 0.35, shadows: false, groundShade: true, far: 9000, landmarkReach: 700, spreadLoads: true, warmReach: 400, shadowTile: 768, shadowFar: 110, bloom: false, antialias: false, scale: 0.55, traffic: 0.15, people: 0.1, farCut: 0.2, outskirts: true },
   // a slower computer (a few cores, little memory, a laptop's built-in graphics, or one whose frames took too long to
   // work out last time): the city within 750 m, let go of 200 m beyond, no sun shadows (soft blobs on the ground instead) or glow,
   // drawn at 1536x864, under half the cars and people, and less drawn far off
@@ -64,6 +66,20 @@ export function setQualityChoice(v) {
 // The tier in use, chosen as this module loads (before anything that imports it builds the city): read by everything
 // that builds it, at the top of its module too
 export const TIER = { ...TIERS.full };
+
+// A picture painted at its full size (a sign sheet, a mural), made smaller where memory is short (a phone, the
+// Xbox: the 'phone' tier), `k` of its width and height; its uvs, 0..1 across it, stay as they are. The big one is let go.
+export function phoneCanvas(canvas, k = 0.5) {
+  if (TIER.name !== 'phone') return canvas;
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.round(canvas.width * k));
+  out.height = Math.max(1, Math.round(canvas.height * k));
+  const c = out.getContext('2d');
+  c.imageSmoothingQuality = 'high';
+  c.drawImage(canvas, 0, 0, out.width, out.height);
+  canvas.width = canvas.height = 0;
+  return out;
+}
 
 async function chooseTier() {
   let name = XBOX ? 'xbox' : TOUCH_DEVICE ? 'phone' : 'light';

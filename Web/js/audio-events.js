@@ -619,6 +619,42 @@ function creak(ctx, seed, rising) {
   }, 0.5, ANIMAL_RATE);
 }
 
+// A heavy machine's backup alarm, as on the road work's dump truck and excavator and the airport's airstairs truck:
+// a hard, square-ish 1.1 kHz beep, half a second long (main.js sounds one a second while it backs up)
+function backupBeep(ctx) {
+  const f = 1120, len = 0.42;
+  return makeBuffer(ctx, len + 0.02, (t) => {
+    const env = Math.min(1, t / 0.006) * Math.min(1, Math.max(0, len - t) / 0.01);
+    const p = TAU * f * t;
+    return (Math.sin(p) + Math.sin(p * 3) / 3 + Math.sin(p * 5) / 6) * env;
+  }, 0.55, ANIMAL_RATE);
+}
+
+// A protected bike lane's flex post (bike-routes.js) folding under a bumper: a rubbery "whup", the hollow plastic
+// tube slapping the bumper and the underside, its pitch dropping as it bends flat, with a little scuff at the start.
+// `flick` is the lighter, higher slap of it springing back up behind the car
+function whup(ctx, seed, flick) {
+  const random = randomSource(seed);
+  const dur = flick ? 0.13 : 0.24, f0 = (flick ? 260 : 150) * (0.92 + random() * 0.16), drop = flick ? 0.35 : 0.5;
+  const tube = { f: (flick ? 900 : 560) * (0.9 + random() * 0.2), y1: 0, y2: 0 };
+  const r = 0.993, a2 = -r * r;
+  let phase = 0, lp = 0;
+  return makeBuffer(ctx, dur, (t) => {
+    const u = t / dur, noise = random() * 2 - 1;
+    // the body: a soft thump gliding down as the post goes over
+    phase += TAU * f0 * (1 - drop * Math.min(1, u * 1.6)) / ANIMAL_RATE;
+    const env = (1 - Math.exp(-t * 260)) * Math.exp(-t / (flick ? 0.035 : 0.07));
+    const body = (Math.sin(phase) + 0.35 * Math.sin(phase * 2.03)) * env;
+    // the hollow tube ringing a moment where it's struck
+    const x = noise * Math.exp(-t / 0.012);
+    const y = x + 2 * r * Math.cos(TAU * tube.f * (1 - 0.2 * u) / ANIMAL_RATE) * tube.y1 + a2 * tube.y2;
+    tube.y2 = tube.y1; tube.y1 = y;
+    // the scuff of it dragging on the bumper
+    lp += (noise - lp) * 0.25;
+    return body + y * 0.02 + lp * Math.exp(-t / 0.03) * 0.5;
+  }, 0.6, ANIMAL_RATE);
+}
+
 // A buffer (or set) made the first time it's asked for, then kept: a rarely heard sound costs nothing at start-up
 function lazy(target, key, build) {
   Object.defineProperty(target, key, {
@@ -658,6 +694,9 @@ export function createEventResources(ctx, resources) {
   lazy(out, 'door', () => door(ctx));
   lazy(out, 'busChime', () => busChime(ctx));
   lazy(out, 'clang', () => [clang(ctx, 1701), clang(ctx, 1702)]);
+  lazy(out, 'backup', () => backupBeep(ctx));
+  lazy(out, 'whup', () => [whup(ctx, 2301, false), whup(ctx, 2302, false), whup(ctx, 2303, false)]);
+  lazy(out, 'flick', () => [whup(ctx, 2311, true), whup(ctx, 2312, true)]);
   lazy(out, 'creak', () => [creak(ctx, 2201, true), creak(ctx, 2202, false), creak(ctx, 2203, true)]);
   const animals = {
     chatter: () => [chatter(ctx, 1301), chatter(ctx, 1302)],
@@ -672,7 +711,8 @@ export function createEventResources(ctx, resources) {
     chirp: () => [chirp(ctx, 2101), chirp(ctx, 2102), chirp(ctx, 2103)]
   };
   for (const kind in animals) lazy(out.animals, kind, animals[kind]);
-  const warm = [(o) => o.crashes.body, (o) => o.door, (o) => o.splashes, (o) => o.crashes.metal, (o) => o.trainHorn,
+  // (not the old train horn: the railroad's own horns are rail-sounds.js's, and it's made only if ever asked for)
+  const warm = [(o) => o.crashes.body, (o) => o.door, (o) => o.splashes, (o) => o.crashes.metal,
     (o) => o.crashes.debris, ...(XBOX ? [] : [(o) => o.animals.chatter, (o) => o.animals.snort])];
   const idle = globalThis.requestIdleCallback ? (f) => requestIdleCallback(f, { timeout: 3000 }) : (f) => setTimeout(f, 80);
   const next = () => { if (warm.length) { warm.shift()(out); idle(next); } };
@@ -685,7 +725,7 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
   const start = Math.max(ctx.currentTime, finite(options.when, ctx.currentTime));
   const intensity = clamp(finite(options.intensity, 1));
   const levels = { footstep: 0.22, talk: 0.065, shout: 0.2, horn: 0.23, trainhorn: 0.5, signal: 0.13, crash: 0.35, splash: 0.5, paddle: 0.42, plunge: 0.9, door: 0.45, buschime: 0.22, thud: 0.5,
-    chatter: 0.22, quack: 0.3, honk: 0.4, hiss: 0.22, wingbeat: 0.3, hawk: 0.32, clang: 0.55, creak: 0.3, snort: 0.4,
+    chatter: 0.22, quack: 0.3, honk: 0.4, hiss: 0.22, wingbeat: 0.3, hawk: 0.32, clang: 0.55, creak: 0.3, whup: 0.6, flick: 0.42, backup: 0.5, snort: 0.4,
     coo: 0.22, caw: 0.36, chirp: 0.16 };
   if (!Object.hasOwn(levels, kind) || intensity === 0) return { endTime: start, dispose() {} };
   const gain = ctx.createGain();
@@ -806,6 +846,12 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
   } else if (kind === 'clang') {
     // harder hits ring a little lower and longer
     play(resources.clang[Math.floor(random() * 2)], start, 1.06 - intensity * 0.12 + random() * 0.05);
+  } else if (kind === 'backup') {
+    play(resources.backup, start, 1);
+  } else if (kind === 'whup' || kind === 'flick') {
+    // faster over them, a harder, slightly higher slap
+    const set = resources[kind];
+    play(set[Math.floor(random() * set.length)], start, 0.9 + intensity * 0.2 + (random() - 0.5) * 0.1);
   } else if (kind === 'creak') {
     // a swing's chain at the end of its arc: the higher it swung, the louder and a touch lower
     const set = resources.creak;

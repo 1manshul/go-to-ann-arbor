@@ -5,7 +5,8 @@
 // already have their own (traffic.js, controllers.js).
 import * as THREE from 'three/webgpu';
 import { color, vec4, attribute, mrt, output } from 'three/tsl';
-import { groundHeight } from './terrain.js';
+import { groundHeight, drawOver } from './terrain.js';
+import { ROAD_LAYER_PULL } from './ground-lifts.js';
 import { blockAt } from './city-config.js';
 import { createContactShadowMaterial } from './tsl-materials.js';
 
@@ -24,10 +25,8 @@ function bandMaterial() {
   mat.colorNode = color(0x050608);
   mat.opacityNode = shade.mul(shade).mul(0.42);
   mat.mrtNode = mrt({ output, normal: vec4(0, 0, 0, 0), metalRough: vec4(0, 1, 0, shade.mul(0.3)) });
-  mat.polygonOffset = true;
-  mat.polygonOffsetFactor = -2;
-  mat.polygonOffsetUnits = -4;
-  return mat;
+  // over the ground it darkens, the more so the flatter it's seen, so it doesn't flicker far off
+  return drawOver(mat, ROAD_LAYER_PULL.shade);
 }
 
 // `near(x, z, r)`, when given, lists the colliders around a point from a grid (controllers.js nearColliders: its list
@@ -35,7 +34,7 @@ function bandMaterial() {
 function createGroundShade(group, { colliders, peds, near = null }) {
   const plane = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   const roundMat = createContactShadowMaterial({ round: true });
-  roundMat.polygonOffset = true; roundMat.polygonOffsetFactor = -2; roundMat.polygonOffsetUnits = -4;
+  drawOver(roundMat, ROAD_LAYER_PULL.shade);
   const round = new THREE.InstancedMesh(plane, roundMat, MAX_ROUND);
   const cars = new THREE.InstancedMesh(plane, createContactShadowMaterial(), MAX_CARS);
   for (const m of [round, cars]) { m.count = 0; m.frustumCulled = false; m.renderOrder = 997; m.name = 'GroundShade'; }

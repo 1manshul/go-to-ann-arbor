@@ -109,10 +109,10 @@ function buildUtilityPoles(group) {
   poles.forEach((p, i) => polesMesh.setMatrixAt(i, at(p)));
   const withCan = poles.filter((p) => p[4]), bare = poles.filter((p) => !p[4]);
   const cansMesh = new THREE.InstancedMesh(canGeo, gray, Math.max(1, withCan.length));
-  withCan.forEach((p, i) => cansMesh.setMatrixAt(i, at(p)));
+  withCan.forEach((p, i) => { cansMesh.setMatrixAt(i, at(p)); p.top = [cansMesh, i]; });
   cansMesh.count = withCan.length;
   const insMesh = new THREE.InstancedMesh(insGeo, gray, Math.max(1, bare.length));
-  bare.forEach((p, i) => insMesh.setMatrixAt(i, at(p)));
+  bare.forEach((p, i) => { insMesh.setMatrixAt(i, at(p)); p.top = [insMesh, i]; });
   insMesh.count = bare.length;
   for (const [m, name, reach] of [[polesMesh, 'UtilityPoles', 900], [cansMesh, 'UtilityTransformers', 400], [insMesh, 'UtilityInsulators', 300]]) {
     m.name = name;
@@ -124,48 +124,89 @@ function buildUtilityPoles(group) {
   }
 
   // The wires: three power lines off the crossarm's ends and middle, the phone and cable lines lower on the pole's
-  // street side, each a catenary sagging from pole to pole; thin lines that fade out past ~250 m
+  // street side, each a catenary sagging from pole to pole; thin lines that fade out past ~250 m. A pole knocked over
+  // (knockdowns.js) takes its wires' ends down with it, the spans either side going slack onto the ground.
   const WIRES = [[-1.05, ARM_Y + 0.2, 0.7], [0, ARM_Y + 0.2, 0.7], [1.05, ARM_Y + 0.2, 0.7], [0, 6.6, 0.45], [0, 6.1, 0.5]];
+  const SEG = 8;
   const cells = new Map();
+  const spans = [];
+  const end = new THREE.Vector3();
+  // where wire `ax, ay` leaves pole p: standing, or as the pole lies (`fallen`: its turn about the foot, and how far over)
+  const attach = (p, ax, ay) => {
+    end.set(p[0] + Math.cos(p[3]) * ax, p[1] + ay, p[2] - Math.sin(p[3]) * ax);
+    if (p.fallen) end.applyMatrix4(p.fallen.turn);
+    return [end.x, end.y, end.z];
+  };
+  function writeSpan(sp) {
+    const { p, q, list, at: o } = sp;
+    // the more either end is over, the slacker the span, down onto the ground
+    const slack = Math.max(p.fallen?.over ?? 0, q.fallen?.over ?? 0) * 7;
+    let n = o;
+    for (const [ax, ay, sag] of WIRES) {
+      const A = attach(p, ax, ay), B = attach(q, ax, ay);
+      let prev = A;
+      for (let s = 1; s <= SEG; s++) {
+        const u = s / SEG;
+        const pt = [A[0] + (B[0] - A[0]) * u, A[1] + (B[1] - A[1]) * u - (sag + slack) * 4 * u * (1 - u), A[2] + (B[2] - A[2]) * u];
+        if (slack) pt[1] = Math.max(pt[1], groundHeight(pt[0], pt[2]) + 0.04);
+        for (const v of [prev, pt]) { list[n++] = v[0]; list[n++] = v[1]; list[n++] = v[2]; }
+        prev = pt;
+      }
+    }
+  }
   for (const run of runs) {
     for (let i = 1; i < run.length; i++) {
       const p = run[i - 1], q = run[i];
       const k = Math.floor(p[0] / CELL) * 100000 + Math.floor(p[2] / CELL);
       if (!cells.has(k)) cells.set(k, []);
       const out = cells.get(k);
-      for (const [ax, ay, sag] of WIRES) {
-        // the arm's offset across each pole's own line
-        const ex0 = Math.cos(p[3]) * ax, ez0 = -Math.sin(p[3]) * ax, ex1 = Math.cos(q[3]) * ax, ez1 = -Math.sin(q[3]) * ax;
-        const A = [p[0] + ex0, p[1] + ay, p[2] + ez0], B = [q[0] + ex1, q[1] + ay, q[2] + ez1];
-        const SEG = 8;
-        let prev = A;
-        for (let s = 1; s <= SEG; s++) {
-          const u = s / SEG;
-          const pt = [A[0] + (B[0] - A[0]) * u, A[1] + (B[1] - A[1]) * u - sag * 4 * u * (1 - u), A[2] + (B[2] - A[2]) * u];
-          out.push(...prev, ...pt);
-          prev = pt;
-        }
-      }
+      const sp = { p, q, list: out, at: out.length, cell: k };
+      out.length += WIRES.length * SEG * 6;
+      writeSpan(sp);
+      spans.push(sp);
+      (p.spans ??= []).push(sp);
+      (q.spans ??= []).push(sp);
     }
   }
   const wireMat = new THREE.LineBasicNodeMaterial({ transparent: true, depthWrite: false });
   wireMat.colorNode = color(0x1d1e20);
   wireMat.opacityNode = smoothstep(float(260), float(110), length(positionWorld.sub(cameraPosition))).mul(0.85);
-  for (const list of cells.values()) {
+  const cellAttr = new Map();
+  for (const [k, list] of cells) {
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(list, 3));
+    const attr = new THREE.Float32BufferAttribute(list, 3);
+    g.setAttribute('position', attr);
     g.computeBoundingSphere();
+    g.boundingSphere.radius += 15; // (room for a span come down)
     const lines = new THREE.LineSegments(g, wireMat);
     lines.name = 'UtilityWires';
     lines.userData.terrain = 'set';
+    lines.userData.keepArrays = true; // rewritten when a pole comes down (gpu-only.js)
     group.add(lines);
+    cellAttr.set(k, attr);
   }
+  for (const sp of spans) sp.attr = cellAttr.get(sp.cell);
+  // a pole going over (knockdowns.js hands over its turn about the foot each frame): its spans follow it down
+  const fell = (p) => (turn) => {
+    p.fallen ??= { turn: new THREE.Matrix4(), over: 0 };
+    p.fallen.turn.copy(turn);
+    // how far over it is, from where its top has got to (0 standing, 1 lying)
+    p.fallen.over = Math.min(1, Math.max(0, 1 - (turn.elements[5] + 1) / 2) * 2);
+    for (const sp of p.spans || []) {
+      const arr = sp.attr.array;
+      if (!arr.length) continue;
+      sp.list = arr;
+      writeSpan(sp);
+      sp.attr.needsUpdate = true;
+    }
+  };
   group.userData.terrain = 'set';
-  const spans = runs.reduce((n, r) => n + r.length - 1, 0);
-  log(`[utility poles] ${poles.length} poles, ${spans} spans of wire in ${cells.size} cells`);
-  // solid, and too stout to knock over: the car stops dead against one, the bike throws its rider (main.js obstacleBox)
-  const obstacles = poles.map((p) => ({ x: p[0], z: p[2], r: 0.17, kind: 'pole', fixed: true }));
-  return { poles: poles.length, spans, obstacles };
+  log(`[utility poles] ${poles.length} poles, ${spans.length} spans of wire in ${cells.size} cells`);
+  // solid: a car under about 30 mph stops dead against one, the bike throws its rider; faster, it goes over, wires and
+  // all (main.js obstacleBox, knockdowns.js)
+  const obstacles = poles.map((p, i) => ({ x: p[0], z: p[2], r: 0.17, kind: 'utility', height: POLE_H,
+    parts: [polesMesh, i, ...p.top], posed: fell(p) }));
+  return { poles: poles.length, spans: spans.length, obstacles };
 }
 
 export { buildUtilityPoles };

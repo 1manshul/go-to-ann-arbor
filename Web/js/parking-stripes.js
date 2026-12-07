@@ -1,5 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { attribute, float, vec2, fract, abs, clamp, max, min, step, smoothstep, fwidth, dot, positionWorld } from 'three/tsl';
+import { drawOver } from './terrain.js';
+import { ROAD_LAYER_PULL } from './ground-lifts.js';
 
 // Painted stalls on every parking lot: a second copy of each lot's surface just above it, clear but for white stall
 // lines. Each lot's stalls run off its longest edge (`lotFrame`: that edge's start, its direction, and which side is
@@ -36,9 +38,8 @@ function tagLot(geo, ring) {
 
 function createStripeMaterial() {
   const mat = new THREE.MeshStandardNodeMaterial({ color: 0xeceae2, roughness: 0.7, transparent: true, depthWrite: false });
-  mat.polygonOffset = true;
-  mat.polygonOffsetFactor = -2;
-  mat.polygonOffsetUnits = -2;
+  // over the lot's paving, the more so the flatter it's seen, so the paving doesn't flicker through it far off
+  drawOver(mat, ROAD_LAYER_PULL.paint);
   const frame = attribute('lotFrame', 'vec4');
   const a = vec2(frame.z.cos(), frame.z.sin());
   const nrm = vec2(a.y.negate(), a.x).mul(frame.w);

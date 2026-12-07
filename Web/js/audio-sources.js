@@ -11,8 +11,8 @@ const SIGNAL_RANGE = 35;
 const unit = (value) => Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
 // The voice each kind of car speaks with (the kinds as traffic.js's CAR_KINDS names them): the electric ones a motor's
 // whine over their tires, never an engine's revs and gear changes; SUVs, pickups and vans the bigger engine
-const ELECTRIC = new Set(['tesla', 'ioniq', 'r1s', 'r1t', 'cybertruck']);
-const BIG = new Set(['suv', 'forester', 'pickup', 'van']);
+const ELECTRIC = new Set(['evsedan', 'evhatch', 'evsuv', 'evpickup', 'wedgetruck']);
+const BIG = new Set(['suv', 'wagon', 'pickup', 'van', 'muscle', 'gt']);
 const carVoice = (kind, engine) => ELECTRIC.has(kind) ? 'electric' : engine;
 const ownCarVoice = (kind) => ELECTRIC.has(kind) ? 'electric' : BIG.has(kind) ? 'suv' : 'sedan';
 const seedAt = (index) => ((Math.imul(index + 1, 2654435761) >>> 0) / 4294967296);
@@ -61,6 +61,7 @@ function writeMotor(item, id, kind, x, y, z, speed, load, heading, player, seed,
   item.player = player;
   item.seed = seed;
   item.blocked = blocked;
+  item.warning = false;
   item.gain = gain;
   item.range = range;
 }
@@ -134,6 +135,7 @@ class CityAudioSources {
     writeMotor(item, id, kind, x, y, z, speed, load, heading, player, seed, blocked, gain, range, verticalSpeed);
     // heard from inside it: the player's own, from the first-person view (cameras.js viewInside)
     item.cabin = Boolean(player && this.controllers.viewInside);
+    return item;
   }
 
   person(id, x, y, z, speed, grounded, rig, player = false, priority = player) {
@@ -161,7 +163,7 @@ class CityAudioSources {
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
       if (!v.edge) continue;
-      const d2 = this.distanceSq(v.x, 0.7, v.z);
+      const d2 = this.distanceSq(v.x, (v._gy ?? 0) + 0.7, v.z); // (on its own ground, as its voice is placed below)
       const seed = seedAt(seedOffset + i), siren = !!v.isPolice;
       const range = siren ? SIREN_RANGE : MOTOR_RANGE;
       if (!Number.isFinite(d2) || d2 > range * range) continue;
@@ -170,8 +172,10 @@ class CityAudioSources {
       }
       const green = !v.edge.to.signal || signalPhase(elapsed + (v.edge.to.offset || 0), v.edge.axisIndex === 0, !!v.edge.to.leftPhase) === 'green';
       const blocked = v.wait > 2 && v.speed < 0.5 && v.gap < 8 && v.leaderSpeed < 0.5 && green && !v.conn && !v.yielding;
-      this.motor(v, v.bus ? 'bus' : carVoice(v.bodyType, v.engine), v.x, (v._gy ?? 0) + 0.7, v.z,
+      const item = this.motor(v, v.bus ? 'bus' : carVoice(v.bodyType, v.engine), v.x, (v._gy ?? 0) + 0.7, v.z,
         v.speed, roadLoad(v.speed, v.acc, v.driver.a), v.yaw + v.yawOffset, siren, false, seed, blocked);
+      // (a driver dodging the player, see traffic.js react)
+      if (item) item.warning = !!v.warning;
     }
   }
 
@@ -195,18 +199,19 @@ class CityAudioSources {
         this.person(entity, x, y, z, entity.rig.speed, grounded, entity.rig, true, player);
       } else {
         // Inactive bicycles stop updating and are silent, even if their stored speed is left over from riding.
-        if (entity.type === 'kayak' || (!player && (entity.type === 'cyclist' || entity.type === 'car'))) continue;
-        // a truck or excavator from the road work rumbles like the buses' diesel
+        const motorboat = entity.type === 'kayak' && entity.boat === 'motorboat';
+        if ((entity.type === 'kayak' && !(motorboat && player)) || (!player && (entity.type === 'cyclist' || entity.type === 'car'))) continue;
+        // a truck or excavator from the road work (or the airport's airstairs truck) has a heavy diesel
         // the player's own car by the kind they're in
-        const kind = entity.type === 'car' ? (entity.bike ? (entity.quiet ? 'cyclist' : 'moto') : entity.machine ? 'bus'
-          : ownCarVoice(entity === this.controllers.entities.car ? this.controllers.carLook?.kind : null)) : entity.type;
+        const kind = entity.type === 'car' ? (entity.bike ? (entity.quiet ? 'cyclist' : 'moto') : entity.machine || entity.rig === 'semi' ? 'truck'
+          : ownCarVoice(entity === this.controllers.entities.car ? this.controllers.carLook?.kind : null)) : motorboat ? 'moto' : entity.type;
         const helicopter = kind === 'helicopter';
         const verticalSpeed = player && helicopter ? helicopterVerticalSpeed(entity) : 0;
         const load = player ? helicopter ? helicopterLoad(entity, keys, verticalSpeed) : driveLoad(keys, entity.speed, kind === 'cyclist') : 0;
         const gain = player ? 1 : helicopter ? 0.22 : 0.5;
         const range = helicopter ? (player ? 500 : 200) : 160;
         // a motorbike is a voice of its own (the sound of a car the player had doesn't carry over)
-        this.motor(entity.bike ? entity.chassisPivot ?? entity : entity, kind, x, y + (helicopter ? 2.66 : 0.7), z, player ? entity.speed : 0, load, entity.heading,
+        this.motor(entity.bike ? entity.chassisPivot ?? entity : entity, kind, x, y + (helicopter ? 2.66 : 0.7), z, player ? motorboat ? entity.speed * 0.4 : entity.speed : 0, load, entity.heading,
           false, player, seedAt(i), false, gain, range, verticalSpeed);
         // the player's cruiser or ambulance with its siren on (main.js toggleSiren): first of the sirens, never dropped
         // for traffic's; softer than a passing cruiser's from the follow view, softer still from inside
@@ -225,8 +230,9 @@ class CityAudioSources {
     this.streetVehicles(this.buses, elapsed, 1000);
     for (let i = 0; i < this.highwayCars.length; i++) {
       const car = this.highwayCars[i];
-      // Lane ends sink into the road and the Battery tunnel is underground; neither should sound above ground.
-      if (!car.placed || car.y < -0.05) continue;
+      // Lane ends sink into the road; a car sunk there isn't heard (by the ground under it: the town's ground runs
+      // from below to far above the old street level at 0)
+      if (!car.placed || car.y < groundHeight(car.x, car.z) - 0.5) continue;
       const d2 = this.distanceSq(car.x, car.y + 0.7, car.z);
       if (!Number.isFinite(d2) || d2 > MOTOR_RANGE * MOTOR_RANGE) continue;
       this.snapshot.traffic += (1 - d2 / (MOTOR_RANGE * MOTOR_RANGE)) * (0.2 + 0.8 * unit(car.v / 12));

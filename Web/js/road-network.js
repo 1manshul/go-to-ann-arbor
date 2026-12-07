@@ -435,8 +435,11 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
       // (Lamp: where one way has more lanes than the other and its half of the road is too narrow for them, the line
       // between them is off the middle, each way's room as its share of the lanes: N Main south of Beakes, one lane
       // north and three south, the left-turn lane among them, had them in 7.4 m and lost one)
+      // (and where the bike lane, its buffer and the parking along one curb leave that way's half too narrow for its
+      // lanes: Miller Ave by Pine Tree Dr, 11 m with a two-way protected bike lane along one side, had one way's
+      // lane in 1.6 m and its cars driving down the bike lane's buffer, the other way's given 5.5)
       let c = 0;
-      if (!turn && nf !== nb && Math.min((half - bR - 0.15) / nf, (half - bL - 0.15) / nb) < 3) {
+      if (!turn && Math.min((half - bR - 0.15) / nf, (half - bL - 0.15) / nb) < 3) {
         const room = (half - bR) + (half - bL) - 0.3;
         c = (half - bR - 0.15) - room * nf / (nf + nb);
       }
@@ -607,11 +610,15 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
     if (!oneWays.has(a)) oneWays.set(a, new Map());
     oneWays.get(a).set(b, r);
   }
+  // (Lamp: not a freeway's: its two carriageways are mapped apart, each where it is, however narrow the median, and
+  // made one road here each was drawn twice its width round its own line with its lanes off to its right: M-14 by
+  // Hilldale Dr)
+  const freewayRun = (r) => (r.fi || r.bi)?.cls === 0;
   for (const r of genRuns) {
-    if (!r.fwd.length === !r.back.length || r.divided) continue;
+    if (!r.fwd.length === !r.back.length || r.divided || freewayRun(r)) continue;
     const [a, b] = travel(r);
     const o = oneWays.has(b) && oneWays.get(b).get(a);
-    if (!o || o.divided) continue;
+    if (!o || o.divided || freewayRun(o)) continue;
     for (const q of [r, o]) {
       const lanes = q.fwd.length ? q.fwd : q.back;
       const right = lanes.map((x) => x - lanes[0] + 1.8); // as on a two-way street, from 1.8 m right of the centreline
@@ -640,7 +647,7 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
   // ...and where only some of the junctions on both sides of its median became one (Pike St), the stretches of its two
   // roadways that run on top of each other the same way
   {
-    const oneWay = edges.filter((e) => e.general && !e.divided && e.cand[0] <= 0); // lanes about its centreline
+    const oneWay = edges.filter((e) => e.general && !e.divided && e.cand[0] <= 0 && e.cls !== 0); // lanes about its centreline (a freeway's carriageways apart: see above)
     const cells = new Map(); // 16 m cells -> the one-way edges passing within 4 m
     oneWay.forEach((e, i) => {
       e.oneWay = i;

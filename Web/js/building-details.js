@@ -79,10 +79,9 @@ function addBuildingDetails(b, detail, { masonry, rand, neighbours }) {
       }
       return null;
     }
-    if (masonry && b.height >= 14 && rand() < 0.04) { // Lamp: Ann Arbor has few rooftop water tanks
-      const spot = roofSpot(4, 4);
-      if (spot) detail.waterTowers.push(spot);
-    }
+    // Lamp: no rooftop wooden water tanks (New York's, guessed at here: Ann Arbor's roofs don't have them); the spot
+    // is still taken, so the units after stand where they did
+    if (masonry && b.height >= 14 && rand() < 0.04) roofSpot(4, 4);
     if (rand() < 0.35) {
       const w = 2.4 + rand() * 2.6, d = 2.4 + rand() * 2.6, spot = roofSpot(w, d);
       if (spot) detail.hvacUnits.push({ ...spot, w, d, h: masonry ? 2.4 : 3.4 });
@@ -110,36 +109,23 @@ function addBuildingDetails(b, detail, { masonry, rand, neighbours }) {
     }
   }
 
-  let count = 0;
+  // Lamp: no sidewalk scaffold sheds (New York's, guessed at here, not Ann Arbor's) and no canvas awnings (Ann Arbor's
+  // storefronts show their glass and their own signs: shop-signs.js); their draws are kept as they were, so everything
+  // after stands where it did
+  let shedSpot = false;
   for (const e of edges) {
     const segments = Math.floor(e.length / 10);
-    for (let i = 0; i < segments && count < 4; i++) {
+    for (let i = 0; i < segments; i++) {
       if (rand() > 0.22) continue;
       const u = ((i + 0.5) / segments - 0.5) * e.length, d = Math.min(8.5, e.length / segments - 1.6);
       const x = e.x - e.nz * u, z = e.z + e.nx * u, cs = e.nx, sn = -e.nz;
-      // Keep storefronts out of courtyards and away from neighbouring walls or fire escapes.
       if (blocked(x + e.nx * 2.65, z + e.nz * 2.65, 5.2, d + 0.4, cs, sn)) continue;
-      const ry = Math.atan2(sn, cs);
-      let item;
-      if (!detail.scaffoldSheds.length && rand() < 0.06) {
-        // Lamp: never over a named business's front: a shed hides its sign
-        if (namedFront(e.x, e.z, e.nx, e.nz, e.length / 2 + 1)) continue;
-        item = { x: x + e.nx * 2, y: 0.22, z: z + e.nz * 2, w: 3.8, d, ry };
-        detail.scaffoldSheds.push(item);
-      } else {
-        // Lamp: no canvas awnings: Ann Arbor's storefronts show their glass and their own signs (shop-signs.js)
-        rand();
+      if (!shedSpot && rand() < 0.06) {
+        if (!namedFront(e.x, e.z, e.nx, e.nz, e.length / 2 + 1)) shedSpot = true;
         continue;
       }
-      const outer = boxCorners(item.x, item.z, item.w, item.d, cs, sn);
-      const xs = outer.map((p) => p.x), zs = outer.map((p) => p.z);
-      const reserve = { x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs),
-        height: 0, polygons: [{ outer, holes: [] }] };
-      streetReserves.push(reserve);
-      neighbours.push(reserve);
-      count++;
+      rand();
     }
-    if (count === 4) break;
   }
   return streetReserves;
 }

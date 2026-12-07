@@ -186,6 +186,8 @@ function createPlanes(group) {
       if (Math.hypot(p.x, p.z) > 34000 || p.ground?.phase === 'done') { planes.delete(id); continue; }
       sims++;
     }
+    // real aircraft not heard of for a minute and a half (the feed refused or failed since) let go, not flown on for good
+    if (performance.now() - lastFeed > 90000) for (const [id, p] of planes) if (!p.sim) planes.delete(id);
     let near = 0;
     for (const p of planes.values()) if (!p.sim && Math.hypot(p.x, p.z) < NEAR) near++;
     const want = Math.max(0, SKY + 2 - near);
@@ -193,7 +195,9 @@ function createPlanes(group) {
     while (sims < want) { addFlight(first ? random() : random() * 0.15); sims++; }
   }
 
+  let lastFeed = 0;
   function take(states, clock) {
+    lastFeed = performance.now();
     const seen = new Set();
     for (const s of states || []) {
       const [id, callsign, , , , lon, lat, baro, ground, speed, track, climb, , geo] = s;
@@ -218,7 +222,8 @@ function createPlanes(group) {
     real = seen.size;
     if (!logged) {
       logged = true;
-      log(`[planes] ${clock}: ${planes.size} aircraft over the area${planes.size ? ` (${[...planes.values()].slice(0, 4).map((p) => p.callsign || 'unnamed').join(', ')}…)` : ''}`);
+      const heard = [...planes.values()].filter((p) => !p.sim); // (not the made-up ones already flying)
+      log(`[planes] ${clock}: ${heard.length} aircraft over the area${heard.length ? ` (${heard.slice(0, 4).map((p) => p.callsign || 'unnamed').join(', ')}…)` : ''}`);
     }
   }
 

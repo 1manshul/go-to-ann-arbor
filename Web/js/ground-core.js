@@ -507,7 +507,7 @@ function deckLayer(r, x, z, h) {
   for (const { deck, a, b } of list) {
     if (a[5] || b[5] || a[8] || b[8]) {
       // (Lamp) under an overpass's open span, off the road passing under it (deck.keep, terrain.js roadsKept), they go
-      // down under the concrete slope paving river.js lays there: its own street's pavement, a median's or a bank's lawn,
+      // down under the turf river.js lays there: its own street's pavement, a median's or a bank's lawn,
       // not stood across the road under it (a little only, so any edge of theirs the paving doesn't reach just dips)
       if (deck.keep && overpassBuries(deck, a, b, x, z, h)) return h - OVERPASS_DROP;
       continue;
@@ -531,7 +531,7 @@ export function overpassBuries(deck, a, b, x, z, h) {
   const t = ((x - a[0]) * ex + (z - a[1]) * ez) / l2;
   if (t < 0 || t > 1) return false;
   if (Math.hypot(x - a[0] - ex * t, z - a[1] - ez * t) > deck.half) return false;
-  if (a[3] + (b[3] - a[3]) * t - h < 2) return false;
+  if (a[3] + (b[3] - a[3]) * t - h < 1.2) return false; // (Lamp: as low as the ground is held under a deck, terrain.js clampUnderDecks)
   for (const [ax, az, bx, bz, reach] of deck.keep) {
     const fx = bx - ax, fz = bz - az, m2 = fx * fx + fz * fz || 1;
     const u = Math.min(1, Math.max(0, ((x - ax) * fx + (z - az) * fz) / m2));

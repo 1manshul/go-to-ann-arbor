@@ -28,7 +28,13 @@ class VideoRecorder {
   get recording() { return !!this.recorder; }
 
   async start() {
-    if (this.recorder || !this.supported) return;
+    // (a second press while the app is still opening the file is the same start, not another)
+    if (this.recorder || this.starting || !this.supported) return;
+    this.starting = true;
+    try { await this.begin(); } finally { this.starting = false; }
+  }
+
+  async begin() {
     const type = TYPES.find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
     const stream = this.canvas.captureStream(60);
     // the city's sound, taken after its final mix
@@ -70,7 +76,8 @@ class VideoRecorder {
   stop() {
     if (!this.recorder) return;
     this.recorder.stop();
-    for (const t of this.recorder.stream.getVideoTracks()) t.stop();
+    // (the sound's tracks too, or the city's mix keeps feeding one nobody records)
+    for (const t of this.recorder.stream.getTracks()) t.stop();
   }
 
   toggle() { return this.recording ? this.stop() : this.start(); }
@@ -92,6 +99,7 @@ class VideoRecorder {
       document.body.appendChild(a);
       a.click();
       a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000); // (the video let go once the download has it)
       saved = a.download;
     }
     this.parts = [];

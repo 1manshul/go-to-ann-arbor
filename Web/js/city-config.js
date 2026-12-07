@@ -426,6 +426,16 @@ LANDMARKS.push({ id: 'gandy', name: 'The Gandy Dancer', short: 'Gandy Dancer', x
 LANDMARKS.push({ id: 'graffiti', name: 'Graffiti Alley', short: 'Graffiti Alley', x: 487, z: 12, district: districtLabel(districtAt(487, 12)) });
 // Huron High School on Fuller Rd (by the city survey's outline: OpenStreetMap's point for it sits off the building)
 LANDMARKS.push({ id: 'huron', name: 'Huron High School', short: 'Huron High', x: 3746, z: -205, district: districtLabel(districtAt(3746, -205)) });
+// Places modelled on their own that the map and Teleport didn't name: Nickels Arcade's passage (more-landmarks.js),
+// Atomic Object on Ashley at Ann (more-landmarks.js), the West Park Band Shell (band-shell.js), the Ann Arbor
+// Skatepark in Veterans Memorial Park (skate-park.js) and the Municipal Airport's FBO by its apron (airport.js)
+for (const [id, name, short, x, z] of [
+  ['nickels', 'Nickels Arcade', 'Nickels Arcade', 576, 140],
+  ['atomic', 'Atomic Object', 'Atomic Object', -134, -280],
+  ['bandshell', 'West Park Band Shell', 'Band Shell', -736, -490],
+  ['skatepark', 'Ann Arbor Skatepark', 'Skatepark', -2561, -534],
+  ['airport', 'Ann Arbor Municipal Airport', 'Airport', 223, 6026]
+]) LANDMARKS.push({ id, name, short, x, z, district: districtLabel(districtAt(x, z)) });
 // The Argo Cascades beside Argo Dam: the middle of their channel (cascades.js)
 LANDMARKS.push({ id: 'cascades', name: 'Argo Cascades', short: 'Argo Cascades', x: 419, z: -1228, district: districtLabel(districtAt(419, -1228)) });
 
@@ -487,6 +497,9 @@ const TELEPORT_LOCATIONS = {
   skyline: view(-2521, -2642, -2380, -2837, 2), // Skyline High from its lot
   vets: view(-2380, -503, -2441, -421, 0), // Veterans Memorial Park
   huron: view(3688, -98, 3768, -205, 1), // Huron High School, its spine and round pods from the south-west
+  nickels: { ...view(621, 140.2, 590, 140.6, 1), foot: true }, // at Nickels Arcade's State St end, looking down its passage
+  atomic: view(-101, -281, -134, -280, 1), // Atomic Object's brick front across Ashley
+  bandshell: { ...view(-737, -528, -737, -490, 1), foot: true }, // on West Park's lawn, facing the band shell
   airport: view(130, 6052, 130, 6075, 0), // Ann Arbor Municipal's apron by the FBO, facing the parked helicopters (airport.js)
   ...GOLF_TEES // each golf course's first tee, on foot
 };
@@ -592,11 +605,12 @@ function placeLabel(x, z, prefer = null) {
 // Lamp: the city's neighbourhood names are a public-safety program's, some of them two or three run together, and
 // round the middle of town they're wide umbrellas: inside one of those, the local name of the hand-drawn area the
 // point is in (AREAS) is the more specific ("Water Hill", not "West Park–Miller"; "Kerrytown", not "North Central")
+// (by the names districts.js keeps: a double name's last part, 'Miller' for 'West Park–Miller')
 const LOCAL_NAMES = {
   'North Central': ['kerrytown', 'water_hill', 'lower_town'],
-  'West Park–Miller': ['water_hill'],
-  'Mack School–Sunset': ['water_hill'],
-  'Broadway–Riverside': ['lower_town'],
+  'Miller': ['water_hill'],
+  'Sunset': ['water_hill'],
+  'Riverside': ['lower_town'],
   'Downtown': ['state_street', 'kerrytown'],
   'Central Campus Medical': ['central_campus', 'medical_campus']
 };

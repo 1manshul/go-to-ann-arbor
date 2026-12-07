@@ -99,6 +99,21 @@ the city's inventory, traffic and people; Michigan Stadium ("the Big House") mod
   taken from traffic and ridden in car mode (`createBikeEntity`, handling in CAR_HANDLING); the player rides as their own
   person perched on it with the bike's helmet (`riderPose`, `riderMesh` is the helmet), so a crash over MOTO_THROW_SPEED into a wall or car throws them off (`throwMotoRider`).
   A big jump switches to a cinematic camera until landing (cameras.js), higher in the stadium. As a car lands from one, a plain notice gives its numbers: '2.1 s airtime · 96 ft · 14 ft high' (airtime, how far from take-off to landing, the highest over the ground under it: `jc.stats`, main.js `onJumpStats`), once it has been down half a second: a touch-down and take-off again is one jump, its airtime added up (`_jumpCarry`), the camera cutting to a new spot beside the new flight if it heads away.
+- **Trucks with trailers** (trailers.js): semis (a long-nosed sleeper tractor with a 53 ft box trailer, or a 48 ft
+  flatbed of strapped lumber) and pickups towing a bowrider on a bunk trailer or a 6x12 V-nose cargo trailer. In
+  traffic, one in 35 of the town's cars is a semi (main roads only, mostly straight on) and one in five of the
+  freeways'; every fourth pickup tows. A trailer is pinned at the hitch and its axle rolls after it (`towStep`), so it
+  cuts in on turns, held within about a metre of the path the tow vehicle drove; followers keep their gap behind the
+  trailer (`tail`), a trailer still on the road behind is queued for there and holds the junction it's coming out of.
+  Parked: semis backed to the loading docks of the big stores and warehouses (data/truck-docks.json from
+  Assets/Tools/build-truck-docks.py: the side of each big OSM store or warehouse whose apron is clear of buildings,
+  streets, trees and most of the parking, with a service drive along it), pickups with their boats in the lots by
+  the boat launches and with cargo trailers in a few big lots (the pickups are parked-cars.js's, the trailers follow
+  them). Driven: a semi off a dock or any rig from traffic or a lot, the trailer a second body (controllers.js
+  `towTrailer`): pushed by walls, posts, parked cars, the road work's machines and traffic, along it into the tractor
+  and across it swinging about the hitch; backing up it jackknifes unless steered against, gently stopped where its
+  nose meets the cab (`fold`). The chase view sees the whole rig from behind the trailer and, backing up, rises over
+  the trailer's end (cameras.js `rigChase`). The semi has the truck diesel and the backup beep.
 - **Road work** (road-work.js): Michigan's closed blocks with cones, drums, barricades and detailed dump trucks
   and excavators; traffic routes around closed blocks, and anything driving into the cones knocks them aside.
   The dirt (piles, the truck's load, the bucket's scoop, the dug patch) is lumpy procedural mounds (`moundGeo`, `clods`)

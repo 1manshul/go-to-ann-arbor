@@ -143,11 +143,12 @@ function chunkInstancedMesh(mesh, cell) {
   return chunks;
 }
 
-// A caster can stand in as bare positions only if its material neither moves its vertices nor cuts holes in it
+// A caster can stand in as bare positions only if its material neither moves its vertices nor cuts holes in it (in
+// its shadow: a shopfront's glass left out where a room shows behind it casts a whole wall's, userData.wholeShadow)
 function proxyableMaterial(mat) {
   return !!mat && !Array.isArray(mat) && !mat.transparent && !(mat.alphaTest > 0) && !mat.alphaMap &&
     !mat.positionNode && !mat.castShadowPositionNode && !mat.castShadowNode && !mat.alphaTestNode &&
-    !mat.maskNode && !mat.maskShadowNode && !mat.depthNode && !mat.displacementMap;
+    (!(mat.maskNode || mat.maskShadowNode) || mat.userData.wholeShadow) && !mat.depthNode && !mat.displacementMap;
 }
 
 // Only what nothing else holds on to: a plain mesh with a material of its own kind, nothing per object (a callback, a
@@ -282,7 +283,9 @@ function setupSceneCulling(scene, roots, shadow = null) {
         }
         return;
       }
-      if (o.count !== o.instanceMatrix.count) return;
+      // (one whose count changes as it plays is left whole; one filled once to fewer than it was made for says so,
+      // userData.fixedCount, and is cut up by the copies it has)
+      if (o.count !== o.instanceMatrix.count && !o.userData.fixedCount) return;
       if (!o.boundingSphere) o.computeBoundingSphere();
       const chunked = o.count >= 32 && (o.userData.cullDistance || o.count * triangleCount(o.geometry) >= 40000) && o.boundingSphere.radius >= 1200;
       if (chunked) { chunkable.push(o); return; }
@@ -343,7 +346,7 @@ function setupSceneCulling(scene, roots, shadow = null) {
       root.traverse((o) => {
         if (!o.castShadow || !isStaticMesh(o) || !proxyableMaterial(o.material)) return;
         if (o.userData.streamed) return; // ground drawn only near the player comes and goes (terrain.js)
-        if (o.isInstancedMesh && o.count !== o.instanceMatrix.count) return;
+        if (o.isInstancedMesh && o.count !== o.instanceMatrix.count && !o.userData.fixedCount) return;
         // Opt-ins (userData.shadowStandIn: true, or a coarser BufferGeometry to cast with): pre-chunked casters
         // (building-footprints.js) are big together, but each chunk falls under the size limits; and thin props
         // (street-details.js) cast the same shadow with far fewer triangles

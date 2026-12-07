@@ -300,7 +300,7 @@ function smoothParameter(parameter, timeConstant = 0.07, epsilon = 0.0001, snapI
 }
 
 export function createMotorVoice(context, resources, kind, output) {
-  if (!['sedan', 'suv', 'moto', 'bus', 'helicopter', 'cyclist', 'electric', 'siren'].includes(kind)) {
+  if (!['sedan', 'suv', 'moto', 'bus', 'truck', 'helicopter', 'cyclist', 'electric', 'siren'].includes(kind)) {
     throw new RangeError(`Unknown motor voice: ${kind}`);
   }
   const nodes = [];
@@ -344,12 +344,15 @@ export function createMotorVoice(context, resources, kind, output) {
   mix.connect(output);
   let render;
 
-  if (kind === 'sedan' || kind === 'suv' || kind === 'moto' || kind === 'bus') {
-    const bus = kind === 'bus';
+  if (kind === 'sedan' || kind === 'suv' || kind === 'moto' || kind === 'bus' || kind === 'truck') {
+    // Lamp: a truck (the road work's dump truck, the excavator, the airstairs truck) is the bus's diesel, turning
+    // lower, with more of its clatter and a heavier rumble
+    const truck = kind === 'truck';
+    const bus = kind === 'bus' || truck;
     const suv = kind === 'suv';
-    const sound = resources.combustion[kind];
+    const sound = resources.combustion[truck ? 'bus' : kind];
     const bankRatio = sound.highExhaust.duration / sound.exhaust.duration;
-    const idle = bus ? 620 : suv ? 710 : kind === 'moto' ? 1050 : 780;
+    const idle = truck ? 560 : bus ? 620 : suv ? 710 : kind === 'moto' ? 1050 : 780;
     const ratios = bus ? BUS_RATIOS : CAR_RATIOS;
     const box = newGearState();
     let rpm = idle, throttle = 0, previousTime = -1;
@@ -392,7 +395,7 @@ export function createMotorVoice(context, resources, kind, output) {
       const targetRPM = engineRPM(box, speed, throttle, ratios, idle, bus);
       // The playback-rate ramps provide the short RPM fall on an upshift; do not soften it twice.
       rpm = first || upshift ? targetRPM : rpm + (targetRPM - rpm) * (1 - Math.exp(-dt / (targetRPM > rpm ? 0.12 : 0.075)));
-      const pitch = (0.97 + variation * 0.06) * doppler;
+      const pitch = (0.97 + variation * 0.06) * doppler * (truck ? 0.86 : 1);
       const effort = Math.min(1, throttle + speed * 0.005);
       const rolling = Math.min(1.35, speed / 28);
       exhaustRate(rpm / sound.referenceRPM * pitch, now);
@@ -405,8 +408,8 @@ export function createMotorVoice(context, resources, kind, output) {
       highBankLevel(Math.sin(blend * Math.PI / 2), now);
       mechanicalRate(rpm / sound.referenceRPM * pitch, now);
       const cutoff = (bus ? 480 : 650) + rpm * 0.24;
-      const exhaustIdle = bus ? 0.16 : suv ? 0.13 : 0.11;
-      const mechanicalIdle = bus ? 0.10 : 0.03;
+      const exhaustIdle = truck ? 0.2 : bus ? 0.16 : suv ? 0.13 : 0.11;
+      const mechanicalIdle = truck ? 0.16 : bus ? 0.10 : 0.03;
       if (upshift) {
         const unloaded = Math.min(effort, 0.06);
         exhaustCutoff(cutoff + unloaded * (bus ? 1400 : 1800), now, 0.012);

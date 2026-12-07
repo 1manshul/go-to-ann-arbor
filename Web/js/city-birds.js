@@ -653,6 +653,9 @@ function createCityBirds(group, { parkAt, treesNear }) {
       m.quaternion.copy(b.q);
       m.position.set(b.x, b.y, b.z);
       m.scale.setScalar(b.scale);
+      // (the scene doesn't refresh its objects' matrices each frame (main.js): a body placed here would be drawn
+      // where it was last refreshed, at the town's origin when new; the squirrels and the deer refresh theirs too)
+      m.updateMatrixWorld(true);
     } else {
       dropBody(b);
       const far = kit.far[b.plumage];

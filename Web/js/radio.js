@@ -43,9 +43,11 @@ class CarRadio {
     // the station plays on in a hidden tab or a minimized window, as a radio left on in the background does (people
     // keep the page open just to listen). An old listener that stopped it there is taken away
     if (window.__radioHidden) { document.removeEventListener('visibilitychange', window.__radioHidden); window.__radioHidden = null; }
-    document.getElementById('radio-prev')?.addEventListener('click', () => this.tune(-1));
-    document.getElementById('radio-next')?.addEventListener('click', () => this.tune(1));
-    document.getElementById('radio-current')?.addEventListener('click', () => this.tune(1));
+    // (set, not added: the page's buttons outlive a change to the code, and each run's would tune once more)
+    const onClick = (id, f) => { const b = document.getElementById(id); if (b) b.onclick = f; };
+    onClick('radio-prev', () => this.tune(-1));
+    onClick('radio-next', () => this.tune(1));
+    onClick('radio-current', () => this.tune(1));
     // on a touch screen, the bar's music button opens every station (and Off) to pick from
     this.pop = document.getElementById('radio-popover');
     if (this.pop) {

@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { Fn, float, color, positionWorld, uniform, mod, fract, step, smoothstep, mix, uv, fwidth, abs, min, max } from 'three/tsl';
-import { groundHeight, groundHeightNode, groundStreamCenter } from './terrain.js';
+import { groundHeight, groundHeightNode, groundStreamCenter, deckTop, drawOver } from './terrain.js';
 import { TIER } from './device-tier.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
@@ -116,6 +116,7 @@ function woodsFloor(list) {
   mesh.name = 'WoodsFloor';
   mesh.receiveShadow = true;
   mesh.userData.cullDistance = 220;
+  mesh.userData.fixedCount = true; // (fewer patches than it was made for: still cut into squares and culled, scene-culling.js)
   mesh.userData.terrain = 'set';
   log(`[trees] woods floor: ${kept} patches (${n - kept} by a sidewalk left out)`);
   return mesh;
@@ -471,6 +472,9 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     const lx = realLights[i], lz = realLights[i + 1], post = realLights[i + 2] === 1, ornate = realLights[i + 2] === 2;
     const a = realLights[i + 3] * Math.PI / 180, outX = Math.cos(a), outZ = Math.sin(a);
     if (!isClearOfPoles(lx, lz, 1.2)) continue;
+    // (Lamp) none over a bridge's open span, where the ground it's set on is the road or the tracks under the deck
+    // (E Stadium Blvd's lights stood between the rails under it): the bridge's own lamps light its deck (river.js)
+    if (deckTop(lx, lz) - groundHeight(lx, lz) > 2) continue;
     addPole(lx, lz, 0.4);
     if (ornate) {
       // the crossarm along the curb, the globes either side of the post
@@ -899,7 +903,8 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     addFootprint(x, z, 1.5, 2.2);
     streetPointSites.push({ x, y: 2.15, z, color: 0xffdf9e, intensity: 28, dist: 9.5 });
   }
-  for (const part of createFoodCartParts()) {
+  // (none in Ann Arbor: the carts' parts made only where there are carts)
+  if (cartMatrices.length) for (const part of createFoodCartParts()) {
     addMatrixArrayInstanced(part.geometry, part.material, cartMatrices, part.castShadow);
   }
 
@@ -1258,10 +1263,8 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
     g.computeVertexNormals();
-    const courtMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.85 });
-    courtMat.polygonOffset = true;
-    courtMat.polygonOffsetFactor = -2;
-    courtMat.polygonOffsetUnits = -4;
+    // over the lawn, the more so the flatter it's seen, so the grass doesn't flicker through the courts far off
+    const courtMat = drawOver(new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.85 }));
     const courts = new THREE.Mesh(g, courtMat);
     courts.name = 'ParkCourts';
     courts.receiveShadow = true;
@@ -1526,6 +1529,9 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   const treeField = createTreeField(scene, keptTrees, colliders,
     { stream: TIER.stream, at: TIER.stream ? groundStreamCenter() : null });
   group.add(treeField.group);
+  // (on a phone the streamed field keeps its trees packed: the parks' sites, about 370,000 of them and 40 MB as
+  // objects, are let go now; a live change to this module there plants the parks' trees again only on a reload)
+  if (TIER.name === 'phone' && TIER.stream && parkTreeSites) parkTreeSites.length = 0;
   // the drafted houses' shrubs and hedges, in the trees' own leaves
   if (draftedYard.length) group.add(createShrubs(treeField, yardLeaves(draftedYard)));
   // Lamp: the understory of the mapped woods (OpenStreetMap's woods, yards.js woodsTrees kind 0): a bush or a clump of
@@ -1606,6 +1612,17 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       brush(t.x, t.z, r, r < 0.5);
       wildLots++;
     }
+    // (Lamp: none on the Border to Border Trail: a bush whose spread reaches within 0.4 m of its tread's edge is left
+    // out, as the trees beside it are stepped off it above)
+    let offPath = 0;
+    keepWhere(bushes, (b) => {
+      const reach = Math.max(b.w, b.len) / 2;
+      const n = b2bNearest(b.x, b.z, reach + B2B_TREAD + 2, true);
+      if (!n || n.d >= (n.way.width || B2B_TREAD) / 2 + reach + 0.4) return true;
+      offPath++;
+      return false;
+    });
+    if (offPath) log(`[trees] understory: ${offPath} bushes kept off the Border to Border Trail`);
     log(`[trees] understory: ${bushes.length} bushes, ${wildLots} of them in the canopy's own woods away from buildings`);
     if (bushes.length) {
       const under = createShrubs(treeField, { bushes });
@@ -1875,18 +1892,24 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   // and trash cans and park benches are thrown, tumbling, by a car that hits them
   if (furnMeshes.trash) furnSites.trash.forEach((t, i) => obstacles.push({ x: t.x, z: t.z, r: 0.3, kind: 'trash', height: 0.9, parts: [furnMeshes.trash, i] }));
   if (furnMeshes.bench) furnSites.bench.forEach((b, i) => obstacles.push({ x: b.x, z: b.z, yaw: b.yaw, r: 0.6, kind: 'bench', height: 0.8, parts: [furnMeshes.bench, i] }));
-  // picnic tables are shoved over like the cafes' and recycling carts thrown like trash cans; the rest stand fast:
-  // a shelter's four posts, a flagpole, a grill or a drinking fountain on its post, a mailbox bolted down, a bike rack
+  // picnic tables are shoved over like the cafes' and recycling carts and mailboxes thrown like trash cans; a flagpole,
+  // a drinking fountain and a bike rack tip over, a grill's thrown off its post, and a shelter whose post is hit sags
+  // over (its four posts as one: `together`)
+  if (furnMeshes.mailbox) furnSites.mailbox.forEach((t, i) => obstacles.push({ x: t.x, z: t.z, r: 0.3, kind: 'mailbox', height: 1.3, parts: [furnMeshes.mailbox, i] }));
   if (furnMeshes.table) furnSites.table.forEach((t, i) => obstacles.push({ x: t.x, z: t.z, yaw: t.yaw, r: 0.8, kind: 'picnic', height: 0.8, parts: [furnMeshes.table, i] }));
   if (furnMeshes.recycling) furnSites.recycling.forEach((t, i) => obstacles.push({ x: t.x, z: t.z, r: 0.35, kind: 'cart', height: 1, parts: [furnMeshes.recycling, i] }));
-  for (const t of furnSites.shelter) {
-    const c = Math.cos(t.yaw), sn = Math.sin(t.yaw);
+  furnSites.shelter.forEach((t, i) => {
+    const c = Math.cos(t.yaw), sn = Math.sin(t.yaw), together = [];
     for (const [lx, lz] of [[-3, -2.4], [3, -2.4], [-3, 2.4], [3, 2.4]]) {
-      obstacles.push({ x: t.x + lx * c + lz * sn, z: t.z - lx * sn + lz * c, r: 0.12, kind: 'post', height: 2.6, fixed: true });
+      const o = { x: t.x + lx * c + lz * sn, z: t.z - lx * sn + lz * c, r: 0.12, kind: 'shelter', height: 3.5, together };
+      if (furnMeshes.shelter) o.parts = [furnMeshes.shelter, i]; else o.fixed = true;
+      together.push(o);
+      obstacles.push(o);
     }
-  }
-  for (const [kind, r, height] of [['flagpole', 0.1, 9], ['grill', 0.25, 1.1], ['fountain', 0.25, 1], ['mailbox', 0.3, 1.3], ['rack', 0.4, 0.8]]) {
-    for (const t of furnSites[kind]) obstacles.push({ x: t.x, z: t.z, r, kind, height, fixed: true });
+  });
+  for (const [kind, r, height] of [['flagpole', 0.1, 9], ['grill', 0.25, 1.1], ['fountain', 0.25, 1], ['rack', 0.4, 0.8]]) {
+    furnSites[kind].forEach((t, i) => obstacles.push({ x: t.x, z: t.z, r, kind, height,
+      ...(furnMeshes[kind] ? { parts: [furnMeshes[kind], i] } : { fixed: true }) }));
   }
   return { group, footprints, signalClock, signalIntersections, audioSignals, treeField, obstacles, update, canopy };
 }

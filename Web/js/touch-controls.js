@@ -29,6 +29,9 @@ class TouchControls {
     this.onSiren = null; // (main.js) lights and siren on or off, shown only in a cruiser or the ambulance (setSiren)
     this.siren = this.root?.querySelector('[data-touch-tap="siren"]') ?? null;
     this.sirenCan = false;
+    this.onTow = null; // (main.js) what's towed let go or taken on, shown when there's something to do (setTow)
+    this.tow = this.root?.querySelector('[data-touch-tap="tow"]') ?? null;
+    this.towWords = '';
 
     if (!this.root || !this.stick || !this.knob) return;
 
@@ -96,6 +99,13 @@ class TouchControls {
       this.onSiren?.();
     });
 
+    this.tow?.addEventListener('pointerdown', (event) => {
+      if (!this.canInteract() || this.tow.hidden || event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.onTow?.();
+    });
+
     window.addEventListener('blur', () => this.reset());
     window.addEventListener('resize', () => this.reset());
     document.addEventListener('visibilitychange', () => {
@@ -151,6 +161,7 @@ class TouchControls {
     if (this.horn) this.horn.hidden = mode !== 'car';
     this.mode = mode;
     if (this.siren) this.siren.hidden = mode !== 'car' || !this.sirenCan;
+    if (this.tow) this.tow.hidden = mode !== 'car' || !this.towWords;
     const labels = { up: mode === 'helicopter' ? 'Ascend' : mode === 'car' ? 'Handbrake' : 'Jump', down: 'Descend' };
     for (const button of this.buttons) {
       const action = button.getAttribute('data-touch-action');
@@ -158,6 +169,14 @@ class TouchControls {
       button.setAttribute('aria-label', labels[action]);
       this.setIcon(action, TOUCH_ICONS[labels[action]]);
     }
+  }
+
+  // what the tow button would do now, in words; '' hides it
+  setTow(words) {
+    this.towWords = words;
+    if (!this.tow) return;
+    this.tow.hidden = this.mode !== 'car' || !words;
+    if (words) this.tow.setAttribute('aria-label', words);
   }
 
   // whether the car has a siren (a cruiser, the ambulance) and whether it's on

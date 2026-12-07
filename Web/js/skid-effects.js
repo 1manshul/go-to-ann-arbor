@@ -1,6 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { random } from '../lamp-game.js';
 import { uv, smoothstep, attribute } from 'three/tsl';
+import { drawOver } from './terrain.js';
+import { ROAD_LAYER_PULL } from './ground-lifts.js';
 
 // Rubber and smoke from the player's car when its back tires slide (the handbrake, or the tail stepping out): a dark
 // streak laid behind each back wheel, fading the longer it's been on the road, and white tire smoke boiling up from
@@ -24,7 +26,9 @@ function createSkidEffects(scene) {
   dark.setUsage(THREE.DynamicDrawUsage);
   markGeo.setAttribute('dark', dark);
   const markMat = new THREE.MeshStandardNodeMaterial({ color: 0x0b0b0c, roughness: 0.9, metalness: 0, transparent: true,
-    depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+    depthWrite: false });
+  // over the road, its paving and its paint, the more so the flatter it's seen (ROAD_LAYER_PULL)
+  drawOver(markMat, ROAD_LAYER_PULL.marks);
   {
     // soft along the edges, a little patchy along its length
     const across = smoothstep(0.5, 0.25, uv().x.sub(0.5).abs());
@@ -83,7 +87,9 @@ function createSkidEffects(scene) {
 
   function update(dt, car, driving, camera) {
     dt = Math.min(dt, 0.05);
-    const skid = driving && car ? car.skid || 0 : 0;
+    // none while the car rides out a crash (controllers.js tumbleStep) or is off the ground: its wheels aren't on the
+    // road, and the slide it had going in is left over in car.skid, which only the driving sets
+    const skid = driving && car && !car.tumble && !car.airborne ? car.skid || 0 : 0;
     const wet = wetNow = driving && car && !car.bike && !car.airborne ? car.roadWet || 0 : 0;
     const fast = Math.abs(car?.speed || 0);
     const spraying = wet > 0.3 && fast > 7;

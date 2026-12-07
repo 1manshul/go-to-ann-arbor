@@ -3488,8 +3488,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         const x = e.sx + e.dx * s, z = e.sz + e.dz * s;
         const back = -((x - player.x) * hx + (z - player.z) * hz), aside = Math.abs((z - player.z) * hx - (x - player.x) * hz);
         if (back < 90 || back > 220 || aside > 40 || vehicles.some((o) => o !== v && o.edge && Math.abs(o.x - x) < 14 && Math.abs(o.z - z) < 14)) continue;
-        const seen = hasView && visible(x, z, 22);
-        const d = Math.abs(back - 140) + aside * 2 + (seen ? 300 : 0);
+        // (never where it's in view: it would be seen to appear)
+        if (hasView && visible(x, z, 22)) continue;
+        const d = Math.abs(back - 140) + aside * 2;
         if (d < bestD) { bestD = d; best = e; bestS = s; bestLane = 0; }
       }
     }
@@ -3500,7 +3501,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       for (let s = v.half + 4; s <= e.len - v.half - 4; s += 12) {
         const x = e.sx + e.dx * s, z = e.sz + e.dz * s, dx = player.x - x, dz = player.z - z, r = Math.hypot(dx, dz);
         if (r < 70 || r > 200 || (e.dx * dx + e.dz * dz) / r < 0 || vehicles.some((o) => o !== v && o.edge && Math.abs(o.x - x) < 14 && Math.abs(o.z - z) < 14)) continue;
-        const d = Math.abs(r - 110) + (hasView && visible(x, z, 22) ? 300 : 0);
+        if (hasView && visible(x, z, 22)) continue;
+        const d = Math.abs(r - 110);
         if (d < bestD) { bestD = d; best = e; bestS = s; bestLane = 0; }
       }
     }
@@ -3528,7 +3530,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         const on = (x - player.x) * hx + (z - player.z) * hz, aside = Math.abs((z - player.z) * hx - (x - player.x) * hz);
         if (on < 150 || on > 260 || aside > 30) continue;
         if (vehicles.some((o) => o !== v && o.edge && Math.abs(o.x - x) < 14 && Math.abs(o.z - z) < 14)) continue;
-        const d = Math.abs(on - 200) + aside * 3 + (hasView && visible(x, z, 22) ? 300 : 0);
+        if (hasView && visible(x, z, 22)) continue;
+        const d = Math.abs(on - 200) + aside * 3;
         if (d < bestD) { bestD = d; best = e; bestS = s; }
       }
     }
@@ -3563,6 +3566,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       // (not what's down already, nor overhead, nor what's flat to drive over: a curb, a bowl's floor)
       if (c.knock?.down || (c.minY ?? -Infinity) > g + 2 || (c.maxY ?? Infinity) < g + 0.4) continue;
       if (bowl && stadiumCollider(c)) continue;
+      // (nor a ramp, a bed or a roof whose top is what a car drives on there, and within a climb of where it is)
+      if (groundQuery && Number.isFinite(c.maxY)) { const top = groundQuery(x, z, g); if (Number.isFinite(top) && top > c.maxY - 0.5 && top < g + 1.5) continue; }
       if (c.polygon && !polygonBoxOverlaps(c.polygon, x, z, clear, clear)) continue;
       // (a turned box by its own sides, not the square round it: a fence, a parked car, a trailer at an angle)
       const o = !c.polygon && c.obb;
@@ -3636,7 +3641,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const up = !!(player.active && player.entity?.airborne);
     if (up && !wasUp) {
       const sp = Math.hypot(player.vx, player.vz) || 1;
-      takeoff = { x: player.x - player.vx * 0.05, z: player.z - player.vz * 0.05, fx: player.vx / sp, fz: player.vz / sp, down: Infinity };
+      takeoff = { x: player.x - player.vx * 0.05, z: player.z - player.vz * 0.05, fx: player.vx / sp, fz: player.vz / sp, speed: sp, down: Infinity };
+      log(`[police] the player took off at ${Math.round(sp * 2.237)} mph; ${pursuit.units.length} after them`);
     } else if (!up && wasUp && takeoff) takeoff.down = clock;
     wasUp = up;
   }
@@ -3661,7 +3667,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const d = Math.hypot(player.x - v.x, player.z - v.z);
     // (and from farther, the player stopped: it comes the rest of the way straight to them, not round the streets)
     const still = Math.hypot(player.vx, player.vz) < 1;
-    const far = playerOffRoad() ? 260 : still ? 200 : 80, start = playerOffRoad() ? 180 : still ? 150 : 60;
+    // (and the player off a jump, or just down from one, with the ramp ahead of it: from its lane to the ramp)
+    const t = takeoff, ramp = t && clock - t.down < 4 && (t.x - v.x) * t.fx + (t.z - v.z) * t.fz > 0 && Math.hypot(t.x - v.x, t.z - v.z) < 150;
+    const far = playerOffRoad() || ramp ? 260 : still ? 200 : 80, start = playerOffRoad() || ramp ? 180 : still ? 150 : 60;
     if (!v.chase || pursuit.state === 'none' || !player.active || d > far || (!v.homing && (d > start || clock < (v.homeAfter ?? 0)))) {
       // (let go off the roads: a lane looked for twice a second, and toward the nearest road between, strayBack)
       if (v.homing && !v.chase && clock < (v.strayTry ?? 0)) { strayBack(v, dt); return true; }
@@ -3675,8 +3683,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     let ax = player.x + player.vx * 0.6 - v.x, az = player.z + player.vz * 0.6 - v.z;
     // (the player off a jump, or just down from one: for the ramp they took off from, on the line they took it, to
     // fly off it after them)
-    const t = takeoff;
-    if (t && clock - t.down < 3) {
+    if (ramp) {
       const bx = t.x - v.x, bz = t.z - v.z, ahead = bx * t.fx + bz * t.fz;
       if (ahead > 0 && Math.hypot(bx, bz) < 90) {
         const lead = Math.min(12, ahead * 0.5);
@@ -3694,7 +3701,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (Math.abs(dy) > 0.9) target *= 0.5;
     // (one ahead of them as they come, sent in to cut them off: it slows and stops in their way, a block they can go
     // round, never driven into them head on)
-    if (ps > 5 && (v.x - player.x) * player.vx + (v.z - player.z) * player.vz > 0) target = Math.min(target, Math.max(0, (d - 30) * 0.4));
+    if (!ramp && ps > 5 && (v.x - player.x) * player.vx + (v.z - player.z) * player.vz > 0) target = Math.min(target, Math.max(0, (d - 30) * 0.4));
+    // (for the ramp, at the speed they took it at, at least, to clear what they cleared)
+    if (ramp) target = Math.max(target, Math.min(45, t.speed));
     // the way ahead clear of curbs, medians and buildings: straight on if it is, else the nearest heading either side
     // that is (looking further ahead the faster it goes)
     const look = 2.4 + v.speed * 0.35, h = v.ay ?? rideHeight(v);
@@ -3914,12 +3923,15 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // from four stars they don't give up (and at any, once the player's stopped): one left behind, more than 250 m
     // off or out of sight 3 s, is sent in again, up the road behind them, or every other time from five stars, on the
     // road ahead of them coming the other way
-    const halted = mph < 2;
+    const halted = mph < 2, bowlP = inBowl(player.x, player.z);
     if ((stars >= 4 || halted) && onRoad) {
       for (const v of pursuit.units) {
         const d = Math.hypot(v.x - player.x, v.z - player.z);
         v.unseen = hasView && !visible(v.x, v.z, 22) ? (v.unseen ?? 0) + dt : 0;
         if (v.homing || v.conn || v.air || clock - (v.resent || 0) < 3) continue;
+        // (never one in view, however far, nor one at the stadium with the player in it: in the bowl, behind the stands
+        // and walls, it's still coming)
+        if (v.unseen < 0.5 || inBowl(v.x, v.z) || (bowlP && d < 250)) continue;
         if (d < 250 && (v.unseen < 3 || d < 120)) continue;
         v.resent = clock;
         v.unseen = 0;

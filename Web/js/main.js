@@ -32,7 +32,7 @@ import { buildMidblockBeacons } from './midblock-crossings.js';
 import { buildShopSigns } from './shop-signs.js';
 import { setShopTypes } from './shop-types.js';
 import { createShopInteriors } from './shop-interiors.js';
-import { ThirdPersonControllerManager } from './controllers.js';
+import { ThirdPersonControllerManager, TRAIN_STEP_DOWN } from './controllers.js';
 import { TUMBLE_DV as TUMBLE_DV_OF_CAR, OTHER_TUMBLE_DV, tumbleBody, tumbleHooks } from './car-tumble.js';
 import { createFlyingTrees, TREE_OFF_DV } from './holidays.js';
 import { TouchControls } from './touch-controls.js';
@@ -77,7 +77,7 @@ import { createOutdoors } from './outdoors.js';
 import { fetchRiverFlow } from './river-gauge.js';
 import { fetchRiverPfas } from './river-pfas.js';
 import { createPlanes } from './planes.js';
-import { createAirport, onAirfield, PAVE } from './airport.js';
+import { createAirport, onAirfield, PAVE, GROUND_KINDS } from './airport.js';
 import { createScooters } from './scooters.js';
 import { buildBikeRacks } from './bike-racks.js';
 import { probe, gpuTimer } from './gpu-probe.js';
@@ -1028,6 +1028,8 @@ async function initApp() {
   controllerManager.pools = poolsPart.made;
   controllerManager.scooters = scootersPart.made;
   controllerManager.airport = airportPart.made;
+  // (its fuel truck's and tugs' boxes among the town's, as they're driven off and left: airport.js placeGround)
+  Object.assign(airportPart.made.hooks, { add: addColliders, remove: removeColliders });
   // the player's flying machine is a helicopter or the plane they took last (airport.js dress)
   airportPart.made.dress(controllerManager.entities.helicopter);
   controllerManager.roadWork = roadWork;
@@ -1093,6 +1095,8 @@ async function initApp() {
   // as they would a teleport's arrival (they're set out of the way, far below, while it's placed)
   function restorePlace(mode, p) {
     const cm = controllerManager;
+    // (a train the player has is where its line has it, the car with it: controllers.js seatInTrain)
+    if (mode === 'car' && cm.entities.car.train) return;
     const others = Object.values(cm.entities).filter((e) => e !== cm.entities[mode]);
     const ys = others.map((e) => e.position.y);
     for (const e of others) e.position.y = -1e6;
@@ -1122,13 +1126,17 @@ async function initApp() {
       }
       controllerManager.setMode(Object.hasOwn(controllerManager.entities, saved.activeMode) ? saved.activeMode : 'car');
       // the car the player drives (one taken from a parking spot or traffic), and whether they're in something
-      if (saved.carLook && !isOwnLook(saved.carLook)) controllerManager.restyleCar(saved.carLook);
+      // (a train: the one they had, back where it stood on its line, theirs again; a line without it leaves them their
+      // own car there)
+      if (saved.carLook?.kind === 'train') { if (!controllerManager.resumeTrain(saved.carLook)) log('[rail] the train the player had is not on its line'); }
+      else if (saved.carLook && !isOwnLook(saved.carLook)) controllerManager.restyleCar(saved.carLook);
       // the machine they drove off in is no longer at its dig
       const sc = saved.entities?.car;
-      // airstairs driven and left standing are the airport's, the player's car hidden; while driven, the player's
-      if (controllerManager.entities.car.machine === 'stairtruck') {
-        if (saved.activeMode === 'car') { if (!airportPart.made.stairsHeld) retakeStairs(); }
-        else if (airportPart.made.stairsHeld) airportPart.made.claimStairs?.();
+      // airstairs, the fuel truck or a tug driven and left standing are the airport's, the player's car hidden; while
+      // driven, the player's (and one still held with the player out of it stands where they got out)
+      if (GROUND_KINDS.has(controllerManager.entities.car.machine)) {
+        if (saved.activeMode === 'car') { if (!airportPart.made.groundHeld) retakeGround(); }
+        else if (airportPart.made.groundHeld) parkGround();
       }
       // (a snowplow, a tow truck or a trail buggy: special-vehicles.js)
       else if (controllerManager.entities.car.special && sc) { specials.claim(saved.carLook, sc.x, sc.z); dropColliderCells(); }
@@ -1156,6 +1164,8 @@ async function initApp() {
       if (saved.liveryTaken >= 0) liveryPart.made.take(saved.liveryTaken, true);
       if (saved.docksTaken >= 0) docksPart.made.take(saved.docksTaken);
       if (saved.launchesTaken >= 0) kayakLaunches.take(saved.launchesTaken);
+      // (and a kayaker or tuber whose boat the player took over is still off the river)
+      if (saved.riverTaken >= 0) riverPeoplePart.made.take?.(saved.riverTaken);
     }
   } catch { /* Missing or unavailable storage does not prevent playing. */ }
 
@@ -1171,7 +1181,7 @@ async function initApp() {
       save('player', { version: 2, activeMode: controllerManager.activeMode, entities, carLook: controllerManager.carLook, leftEmpty,
         boat: controllerManager.entities.kayak.boat, boatHex: controllerManager.entities.kayak.boatHex,
         boatAshore: controllerManager.entities.kayak.beached || undefined, liveryTaken: liveryPart.made.taken, docksTaken: docksPart.made.taken,
-        launchesTaken: kayakLaunches.taken });
+        launchesTaken: kayakLaunches.taken, riverTaken: riverPeoplePart.made.taken });
       save('parkedSwaps', parkedCars.history);
     } catch { /* Storage may be disabled or full. */ }
   }
@@ -1599,6 +1609,10 @@ async function initApp() {
   };
   controlHints.motorboat = [{ keys: ['KeyW', 'KeyS'], does: 'Throttle' }, { keys: ['KeyA', 'KeyD'], does: 'Steer' },
     { pad: [STICK.LEFT], does: 'Drive' }, orbit, { keys: ['KeyR'], pad: [BUTTON.RIGHT], does: 'Music' }];
+  // In a train's cab (controllers.js driveTrain): no steering, its line does that
+  controlHints.train = [{ keys: ['KeyW'], pad: [TRIGGER.RT], does: 'Throttle' }, { keys: ['KeyS'], pad: [TRIGGER.LT], does: 'Brake · Back up' },
+    { keys: ['Space'], pad: [BUTTON.A], does: 'Emergency brake' }, { keys: ['KeyB'], pad: [BUTTON.B], does: 'Horn' }, orbit,
+    { keys: ['KeyX'], pad: [BUTTON.LSTICK], does: 'Look back' }];
   // Getting in and out, in every mode
   for (const [mode, hints] of Object.entries(controlHints)) {
     hints.push({ keys: ['KeyF'], pad: [BUTTON.X], does: mode === 'person' ? '' : 'Get out', getOut: mode !== 'person', getIn: mode === 'person' });
@@ -1643,6 +1657,7 @@ async function initApp() {
     if (p.swing) return 'Jump off';
     if (!p.sitting && teeToPlay(p) >= 0) return 'Play golf';
     if (!p.sitting && spotToFish(p) >= 0) return 'Fish';
+    if (trafficSystem.driveBus(p.position.x, p.position.z, 2.5, true)) return 'Drive the bus';
     if (trafficSystem.boardBus(p.position.x, p.position.z, 5, true)) return 'Board the bus';
     const c = cm.enterOrExit(parkedCars, trafficSystem, true);
     if (!c) return '';
@@ -1713,6 +1728,7 @@ async function initApp() {
     if (!elControlsHint) return;
     if (mode === 'helicopter' && controllerManager.entities.helicopter.craft === 'plane') mode = 'plane';
     if (mode === 'kayak' && controllerManager.entities.kayak.boat === 'motorboat') mode = 'motorboat';
+    if (mode === 'car' && controllerManager.entities.car.train) mode = 'train';
     if (mode === 'person' && golf.active) mode = 'golf';
     if (mode === 'person' && fishing.active) mode = 'fishing';
     if (mode === 'person' && controllerManager.entities.person.swing) mode = 'swing';
@@ -1811,7 +1827,7 @@ async function initApp() {
   // it's already close by (the car the player just stepped out of), when the player simply takes it
   function travelBy(mode) {
     const cm = controllerManager;
-    if (mode === 'car' && cm.entities.car.machine === 'stairtruck' && !airportPart.made.stairsHeld) retakeStairs();
+    if (mode === 'car' && GROUND_KINDS.has(cm.entities.car.machine) && !airportPart.made.groundHeld) retakeGround();
     if (mode === cm.activeMode || !cm.entities[mode]) { selectMode(mode); return; }
     // out of a car on the move or the helicopter in the air: on foot as F does it (thrown out, or a jump); into
     // something else, what was left goes on without them rather than stopping dead where it was
@@ -1846,15 +1862,20 @@ async function initApp() {
     if (p.rig) p.rig.ragdolling = false;
     p.riding = null;
     cm.setMode('person');
-    if (cm.entities.car.machine === 'stairtruck') { const c = cm.entities.car; airportPart.made.leaveStairs(c.position.x, c.position.z, c.heading); }
+    if (GROUND_KINDS.has(cm.entities.car.machine)) { const c = cm.entities.car; airportPart.made.leaveGround(c.position.x, c.position.z, c.heading, cartYaws(c)); }
     if (!isOwnLook(cm.carLook)) cm.restyleCar({ kind: 'sports', hex: 0xffcb05, style: 0 });
+    // (and a train they drove or left standing back on its timetable: railways.js)
+    railways.home?.();
     roadWork.home();
+    // (the airport's fuel truck and tugs back where they're parked at the start)
+    airportPart.made.homeGround();
     truckRigs.home();
     specials.home();
     cm.dressBoat('kayak');
     liveryPart.made.release();
     docksPart.made.release();
     kayakLaunches.release();
+    riverPeoplePart.made.release?.();
     // what's been thrown off parked cars cleared away, the kayaks gone into the river with it (car-cargo.js)
     looseCargo.reset();
     kayakLaunches.clearAdrift?.();
@@ -1964,18 +1985,23 @@ async function initApp() {
     if (noticeTimer > 0 && (noticeTimer -= dt) <= 0) noticeEl?.classList.remove('show');
   }
 
-  // Airstairs the player got out of stand where they left them (airport.js leaveStairs), to climb and jump off; the
-  // car they drove them as is hidden until they drive them again (retakeStairs, from the airstairs nearest it)
-  function parkStairs() {
+  // Airstairs the player got out of stand where they left them (airport.js leaveGround), to climb and jump off, and so
+  // do the fuel truck and a tug with its carts as they were towed; the car they drove it as is hidden until they drive
+  // it again (retakeGround, from the one of its kind nearest it)
+  // (what each is called in the log, and a tug's carts' headings: called before this part of the start has run)
+  function groundName(kind) { return { stairtruck: 'the airstairs', fueltruck: 'the fuel truck', tug: 'a baggage tug' }[kind]; }
+  function cartYaws(c) { return (c.carts || []).map((t) => t.yaw); }
+  function parkGround() {
     const c = controllerManager.entities.car;
-    airportPart.made.leaveStairs(c.position.x, c.position.z, c.heading);
+    airportPart.made.leaveGround(c.position.x, c.position.z, c.heading, cartYaws(c));
     c.mesh.visible = false;
-    log('[airport] left the airstairs');
+    log(`[airport] left ${groundName(c.machine)}`);
   }
-  function retakeStairs() {
-    const c = controllerManager.entities.car, st = airportPart.made.nearestStairs?.(c.position.x, c.position.z, 3);
+  function retakeGround() {
+    const c = controllerManager.entities.car, st = airportPart.made.nearestGround?.(c.position.x, c.position.z, 3, c.machine);
     if (!st) return;
-    airportPart.made.takeStairs(st.i);
+    airportPart.made.takeGround(st.i);
+    c.cartsFrom = st.yaws;
     c.position.set(st.x, controllerManager.getGroundHeight(st.x, st.z, 'car'), st.z);
     c.heading = st.yaw;
     c.prevX = c.position.x;
@@ -2112,7 +2138,10 @@ async function initApp() {
       savePlayerState();
       return;
     }
-    if (was === 'person' && !p.fallen) {
+    // beside a bus's driver's door, at the front on its left: its wheel taken, the bus off its route (traffic.js
+    // driveBus); its passengers' door is the other side
+    const atWheel = was === 'person' && !p.fallen && !p.chute && trafficSystem.driveBus(p.position.x, p.position.z, 2.5, true);
+    if (was === 'person' && !p.fallen && !atWheel) {
       const ride = trafficSystem.boardBus(p.position.x, p.position.z, 5);
       if (ride) {
         cm.getOnBus(ride);
@@ -2122,20 +2151,28 @@ async function initApp() {
         return;
       }
     }
+    // (a train's driver climbs down only once it's stopped or all but: controllers.js TRAIN_STEP_DOWN)
+    if (was === 'car' && cm.entities.car.train && Math.abs(cm.entities.car.train.v) > TRAIN_STEP_DOWN) {
+      showNotice('Stop the train to climb down');
+      return;
+    }
     const onto = was === 'kayak' ? cm.trailerToLoad() : null;
-    const choice = cm.enterOrExit(parkedCars, trafficSystem);
+    const choice = atWheel ? { mode: 'car', bus: true } : cm.enterOrExit(parkedCars, trafficSystem);
     if (!choice) return;
+    if (choice.bus) { p.riding = 'car'; cm.entities.car.leftEmpty = false; }
     if (choice.sit) { cm.sitDown(choice.sit); return; }
     if (choice.swing) { cm.boardSwing(choice.swing); return; }
     const car = cm.entities.car;
     let drop = null;
-    if (choice.parked || choice.moving || choice.machine || choice.rack || choice.stairs || choice.semi || choice.special) {
+    if (choice.parked || choice.moving || choice.machine || choice.rack || choice.ground || choice.semi || choice.special || choice.bus || choice.train) {
       // (a car on the tow truck's lift set down where it is first)
       if (car.lifted) { const down = lowerCar(car, cm); if (down?.collider) addColliders([down.collider]); }
       // the car the player had is left parked where it is (a machine from the road work, back on the ground there)
       drop = { ...cm.carLook, x: car.position.x, z: car.position.z, yaw: car.heading,
         y: Math.max(0, car.position.y - cm.getGroundHeight(car.position.x, car.position.z, 'car', -Infinity)) };
-      if (car.machine === 'stairtruck') { airportPart.made.leaveStairs(drop.x, drop.z, drop.yaw); drop = null; }
+      // (a train they had stands on its line where they left it: railways.js)
+      if (car.train) { cm.leaveTrain(); drop = null; }
+      else if (GROUND_KINDS.has(car.machine)) { airportPart.made.leaveGround(drop.x, drop.z, drop.yaw, cartYaws(car)); drop = null; }
       else if (car.special) { addColliders(specials.leave(cm.carLook, drop.x, drop.z, drop.yaw)); dropColliderCells(); drop = null; }
       else if (car.machine) { roadWork.leave(drop.x, drop.z, drop.yaw); dropColliderCells(); drop = null; }
       // a semi left parked whole, trailer and all; a pickup left parked with its trailer behind it (trailers.js)
@@ -2159,11 +2196,12 @@ async function initApp() {
         car.mesh.rotation.y = car.heading;
         log(`[rigs] climbed into a ${got.look.trailer === 'flatbed' ? 'flatbed' : 'box trailer'} semi at a loading dock`);
       }
-      if (choice.stairs) {
-        // the airport's airstairs, driven off their spot; the car the player had is left parked
+      if (choice.ground) {
+        // the airport's airstairs, fuel truck or a baggage tug, driven off its spot; the car the player had is left parked
         if (drop) { const done = parkedCars.take(null, drop); if (done?.collider) addColliders([done.collider]); }
-        const st = choice.stairs;
-        cm.restyleCar(airportPart.made.takeStairs(st.i));
+        const st = choice.ground;
+        cm.restyleCar(airportPart.made.takeGround(st.i));
+        car.cartsFrom = st.yaws; // (a tug's carts as they stood)
         cm.stopCar(car);
         car.position.set(st.x, cm.getGroundHeight(st.x, st.z, 'car'), st.z);
         car.heading = st.yaw;
@@ -2171,7 +2209,7 @@ async function initApp() {
         car.prevZ = car.position.z;
         car.mesh.position.copy(car.position);
         car.mesh.rotation.y = car.heading;
-        log('[airport] drove off in the airstairs');
+        log(`[airport] drove off in ${groundName(st.kind)}`);
       }
       if (choice.special) {
         // a snowplow, a tow truck or a trail buggy (special-vehicles.js); the car the player had is left parked
@@ -2187,6 +2225,29 @@ async function initApp() {
         car.mesh.position.copy(car.position);
         car.mesh.rotation.y = car.heading;
         log(`[specials] climbed into a ${look.kind}`);
+      }
+      if (choice.bus) {
+        // a city bus or a Blue Bus out of traffic, as it was going (special-vehicles.js draws it); the car the player
+        // had is left parked
+        if (drop) { const done = parkedCars.take(null, drop); if (done?.collider) addColliders([done.collider]); }
+        const got = trafficSystem.driveBus(p.position.x, p.position.z, 2.5);
+        cm.restyleCar({ kind: 'bus', hex: got.hex });
+        cm.stopCar(car);
+        car.position.set(got.x, cm.getGroundHeight(got.x, got.z, 'car'), got.z);
+        car.heading = got.yaw;
+        car.prevX = car.position.x;
+        car.prevZ = car.position.z;
+        car.speed = got.speed;
+        car.mesh.position.copy(car.position);
+        car.mesh.rotation.y = car.heading;
+        log(`[bus] took the wheel of a ${car.label === 'Blue Bus' ? 'Blue Bus' : 'city bus'}`);
+      }
+      if (choice.train) {
+        // a train's locomotive, from beside its cab (railways.js): it's the player's to drive along its line, off its
+        // timetable; the car the player had is left parked
+        if (drop) { const done = parkedCars.take(null, drop); if (done?.collider) addColliders([done.collider]); }
+        cm.boardTrain(choice.train.t, choice.train.back);
+        log(`[rail] climbed into the ${choice.train.t.label}'s ${choice.train.back ? 'rear ' : ''}cab`);
       }
       if (choice.machine) {
         if (drop) { const done = parkedCars.take(null, drop); if (done?.collider) addColliders([done.collider]); }
@@ -2256,6 +2317,7 @@ async function initApp() {
       liveryPart.made.release();
       docksPart.made.release();
       kayakLaunches.release();
+      riverPeoplePart.made.release?.();
       k.position.set(x, b?.dry ? b.y : waterLevel(x, z) ?? k.position.y, z);
       k.beached = !!b?.dry;
       k.heading = heading;
@@ -2264,7 +2326,7 @@ async function initApp() {
       k.mesh.rotation.y = k.heading;
       log('[boat] took a motorboat');
     }
-    if (choice.beach || choice.boat || choice.tied) stowBoat();
+    if (choice.beach || choice.boat || choice.tied) { stowBoat(); riverPeoplePart.made.release?.(); }
     if (choice.beach) {
       // a kayak off the bank: the player's own goes in the water beside it, facing downstream
       const k = cm.entities.kayak, put = kayakLaunches.take(choice.beach.i);
@@ -2293,8 +2355,9 @@ async function initApp() {
     }
     if (choice.tied) {
       // a boat tied up at a dock: the player's boat becomes it, there, and its spot stands empty (boat-docks.js)
+      // (a canoe, a kayak or a rowboat, in its own colour: player-boats.js)
       const k = cm.entities.kayak, put = docksPart.made.take(choice.tied.i);
-      cm.dressBoat('kayak');
+      cm.dressBoat(put.kind, put.hex);
       liveryPart.made.release();
       kayakLaunches.release();
       k.position.set(put.x, put.y, put.z);
@@ -2304,27 +2367,50 @@ async function initApp() {
       k.mesh.rotation.y = k.heading;
       log(`[docks] took a ${put.kind} off a dock`);
     }
+    if (choice.river) {
+      // a kayaker or a tuber on the river, reached from the bank or come alongside: they climb out, and the player has
+      // their kayak or tube, there (river-people.js); the boat the player had goes back where it came from
+      const k = cm.entities.kayak, put = riverPeoplePart.made.take(choice.river.i);
+      if (put) {
+        stowBoat();
+        cm.dressBoat(put.kind, put.hex);
+        liveryPart.made.release();
+        docksPart.made.release();
+        kayakLaunches.release();
+        k.position.set(put.x, waterLevel(put.x, put.z) ?? put.y, put.z);
+        k.heading = put.heading;
+        k.speed = k.driftX = k.driftZ = k.turnVel = 0;
+        k.mesh.position.copy(k.position);
+        k.mesh.rotation.y = k.heading;
+        log(`[river] took over a ${put.kind === 'tube' ? 'tuber\'s tube' : 'kayaker\'s kayak'}`);
+      }
+    }
     if (choice.pad) {
-      // a helicopter or plane off the airport's apron (airport.js): it's the player's now, and its spot stands empty
+      // a helicopter or plane off the airport's apron (airport.js): it's the player's now, and its spot stands empty;
+      // or the police helicopter off its spot there (police-heli.js), the one taken before back in its own
       const h = cm.entities.helicopter;
-      const was = airportPart.made.take(choice.pad.i);
-      airportPart.made.dress(h, was.kind);
+      const cop = choice.pad.police;
+      if (cop) { airportPart.made.release(); save('playerCraft', 'police'); }
+      const was = cop ? { ...choice.pad, kind: 'police' } : airportPart.made.take(choice.pad.i);
+      airportPart.made.dress(h, was.kind, was.paint);
       h.position.set(was.x, restingHeight(was.x, was.z), was.z);
       h.heading = was.heading;
       h.speed = h.verticalSpeed = h.pitchAngle = h.rollAngle = 0;
       h.mesh.position.copy(h.position);
       h.mesh.rotation.y = h.heading;
-      log(`[airport] took a parked ${was.kind}`);
+      log(`[airport] took ${cop ? 'the police helicopter' : choice.pad.i === 'circuit' ? 'the plane waiting on the runway' : `a parked ${was.kind}`}`);
+      // (the police helicopter's spot stands empty at once, not a frame later: policeHeliHome)
+      if (cop) policeHeliHome();
     }
-    if (choice.mode === 'car' && !choice.stairs && !choice.parked && !choice.moving && !choice.rack && !choice.machine &&
-      car.machine === 'stairtruck' && !airportPart.made.stairsHeld) airportPart.made.claimStairs?.(car.position.x, car.position.z);
+    if (choice.mode === 'car' && !choice.ground && !choice.parked && !choice.moving && !choice.rack && !choice.machine &&
+      GROUND_KINDS.has(car.machine) && !airportPart.made.groundHeld) airportPart.made.claimGround?.(car.position.x, car.position.z, car.machine);
     selectMode(choice.mode);
-    const stairsLeft = choice.mode === 'person' && was === 'car' && car.machine === 'stairtruck' && airportPart.made.stairsHeld;
-    if (stairsLeft) parkStairs();
+    const stairsLeft = choice.mode === 'person' && was === 'car' && GROUND_KINDS.has(car.machine) && airportPart.made.groundHeld;
+    if (stairsLeft) parkGround();
     if (onto && choice.mode === 'person') loadBoat(onto);
     if (choice.jump) cm.bailOut(choice.jump);
-    // (airstairs jumped out of on the move stand where they were left: the truck they're driven as doesn't roll on
-    // without them, which left a second one to drive away from the first)
+    // (airstairs or a ground truck jumped out of on the move stand where they were left: the truck they're driven as
+    // doesn't roll on without them, which left a second one to drive away from the first)
     if (stairsLeft && car.coasting) { car.coasting = false; cm.stopCar(car); }
     if (choice.jump === 'chute') {
       const on = input(), key = on.kind === 'keyboard' ? label('Space', on) : label(BUTTON.A, on);
@@ -3301,6 +3387,16 @@ async function initApp() {
     }
     return top;
   };
+  // (and its spot at the airport, where it stands when it isn't up, and whether the player has it: their own helicopter
+  // dressed as it, airport.js dress; each frame, as traffic's or the airport's part may be made again after a change)
+  function policeHeliHome() {
+    const ph = trafficSystem.policeHeli;
+    if (!ph) return;
+    ph.home = airportPart.made.policeSpot ?? null;
+    ph.taken = controllerManager.entities.helicopter.craft === 'police';
+    ph.rest?.();
+    controllerManager.policeHeli = ph;
+  }
   const frame = (f) => {
     profAt = performance.now();
     prof.cur.clear();
@@ -3446,7 +3542,8 @@ async function initApp() {
     highwayTraffic.update(dt, cameraSystem.camera, controllerManager.getActiveEntity(), controllerManager.activeMode);
     arterialTraffic.update(dt, cameraSystem.camera, controllerManager.getActiveEntity());
     mark('highway');
-    railways.update(dt, (at, hold, kind) => audioSystem.trainHorn(at, hold, kind), (crossings) => audioSystem.crossingBells(crossings));
+    railways.update(dt, (at, hold, kind) => audioSystem.trainHorn(at, hold, kind), (crossings) => audioSystem.crossingBells(crossings),
+      controllerManager.getActiveEntity().position);
     // (in split screen the second player's camera too: parked-cars.js keeps the cells near either)
     parkedCars.update(cameraSystem.camera, split.drawn ? split.second.camera : null);
     // (the cameras, so the work zones' town-wide meshes are hidden while no player is near one: road-work.js cull)
@@ -3463,10 +3560,11 @@ async function initApp() {
     racksPart.made.update(dt, cameraSystem.currentPos, controllerManager.getActiveEntity(), controllerManager.activeMode, rackCue);
     airportPart.made.update?.(dt, cameraSystem.currentPos);
     {
-      // the truck the player drove the airstairs as is hidden while the airstairs it left stand in its place
+      // the truck the player drove the airstairs (or the fuel truck, a tug) as is hidden while the one it left stands
+      // in its place
       const c = controllerManager.entities.car;
-      if (c.machine === 'stairtruck' && controllerManager.activeMode !== 'car' && !airportPart.made.stairsHeld) {
-        c.mesh.visible = !airportPart.made.nearestStairs?.(c.position.x, c.position.z, 1);
+      if (GROUND_KINDS.has(c.machine) && controllerManager.activeMode !== 'car' && !airportPart.made.groundHeld) {
+        c.mesh.visible = !airportPart.made.nearestGround?.(c.position.x, c.position.z, 1, c.machine);
       }
     }
     moonPart.made.update(cameraSystem.camera);
@@ -3488,9 +3586,10 @@ async function initApp() {
     if (kayak.strokes !== heardStrokes) {
       heardStrokes = kayak.strokes;
       // on the side the blade went in, a little stronger the harder it's pulled
-      if (controllerManager.activeMode === 'kayak' && kayak.boat === 'kayak') {
+      // (a canoe's and a rowboat's too; a hand in the water off a tube, softly)
+      if (controllerManager.activeMode === 'kayak' && ['kayak', 'canoe', 'rowboat', 'tube'].includes(kayak.boat)) {
         const side = kayak.strokeSide || 0, h = kayak.heading;
-        audioSystem.cue('paddle', { x: kayak.position.x + Math.cos(h) * side * 0.9, y: kayak.position.y, z: kayak.position.z - Math.sin(h) * side * 0.9 }, Math.min(1, 0.5 + Math.abs(kayak.speed) * 0.12));
+        audioSystem.cue('paddle', { x: kayak.position.x + Math.cos(h) * side * 0.9, y: kayak.position.y, z: kayak.position.z - Math.sin(h) * side * 0.9 }, Math.min(1, 0.5 + Math.abs(kayak.speed) * 0.12) * (kayak.boat === 'tube' ? 0.35 : 1));
       }
     }
     // white water off the bow in the Argo Cascades (controllers.js kayakSpray)
@@ -3525,6 +3624,7 @@ async function initApp() {
     // (the police helicopter's roofs, this run's: after a change to the code, the helicopter's or this file's, it's
     // given them again, not left asking the controllers from before)
     if (trafficSystem.policeHeli && trafficSystem.policeHeli.roofAt !== heliRoofAt) trafficSystem.policeHeli.roofAt = heliRoofAt;
+    policeHeliHome();
     mapSystem.setPoliceHeli?.(trafficSystem.policeHeli?.active && !trafficSystem.policeHeli.leaving ? trafficSystem.policeHeli.position : null);
     if (!XBOX || radarTick || mapSystem.isFullMapOpen) mapSystem.update();
     placeChampionSign();
@@ -3724,7 +3824,7 @@ async function initApp() {
       // the street's speed limit beside it, in the car or on the bike, looked up four times a second
       if (elLimit && hud.clock - (hud.limitAt || 0) >= 0.25) {
         hud.limitAt = hud.clock;
-        const p = ent.position, road = (dialMode === 'car' || dialMode === 'cyclist');
+        const p = ent.position, road = ((dialMode === 'car' && !ent.train) || dialMode === 'cyclist'); // (not a train's: its line isn't the street's)
         let limit = road ? speedLimitAt(p.x, p.z, ent.heading) : 0;
         // kept a couple of seconds off the street (cutting a corner, a lawn, a lot) so the sign doesn't blink
         if (limit) hud.limitSeen = hud.clock;
@@ -3804,10 +3904,13 @@ async function initApp() {
     return { version: 2, activeMode: controllerManager.activeMode, entities, camera: cameraSystem.activePresetId,
              zoom: cameraSystem.zoomMultiplier, time: lightingSystem.activePresetId,
              map: mapSystem.isFullMapOpen, hudHidden: document.body.classList.contains('hud-minimized'),
-             split: { on: split.on, offered: split.offered, second: split.second?.snapshot() ?? null }, golf: golf.snapshot(), fishing: fishing.snapshot() };
+             split: { on: split.on, offered: split.offered, second: split.second?.snapshot() ?? null }, golf: golf.snapshot(), fishing: fishing.snapshot(),
+             // (a train the player has: where on its line, and how fast it's going)
+             train: controllerManager.entities.car.train ? { ...controllerManager.carLook, v: controllerManager.entities.car.train.v } : null };
   }
   function startFrom(state) {
     if (state?.version !== 2) return;
+    if (state.train?.kind === 'train') controllerManager.resumeTrain(state.train);
     for (const mode of Object.keys(controllerManager.entities)) {
       const p = state.entities?.[mode];
       if (!p || ![p.x, p.y, p.z, p.heading].every(Number.isFinite)) continue;

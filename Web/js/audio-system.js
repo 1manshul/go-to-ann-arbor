@@ -570,6 +570,12 @@ class CityAudioSystem {
       return;
     }
     if (entity?.type !== 'car') return;
+    // in a train's cab (controllers.js driveTrain): its air horn, one long blast at a time (trainHorn)
+    if (entity.train) {
+      if (now - (this.lastTrainHorn ?? -Infinity) < 1.7) return;
+      if (this.trainHorn(entity.train.hornAt, 0, 'long')) this.lastTrainHorn = now;
+      return;
+    }
     if (now - this.lastHorn < 0.8) return;
     if (this.emit('horn', { id: entity, ...entity.position, heading: entity.heading, seed: 4 }, { intensity: 0.7, priority: true })) this.lastHorn = now;
   }

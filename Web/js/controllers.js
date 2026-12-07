@@ -46,9 +46,10 @@ import { groundHeight, groundTilt, nearestWater, riverDepth, riverFlow, stadiumG
 import { WATER_RIPPLES, waterDisturb } from './tsl-materials.js';
 import { cascadeCurrent, cascadeDepth, cascadeWaveLift, inCascades, onWeirRocks, pondDraw } from './cascades.js';
 import { polygonContact, polygonContains } from './building-collision.js';
-import { onAirfield, buildStairTruck, PAVE } from './airport.js';
+import { onAirfield, buildStairTruck, buildGroundVehicle, GROUND, GROUND_KINDS, PAVE } from './airport.js';
 import { pierPush } from './river.js';
 import { pedalBoatGeometry } from './gallup-livery.js';
+import { FEEL, OPEN_BOATS, buildOpenBoat } from './player-boats.js';
 import { vehicleContact, resolveVehicleContact } from './vehicle-physics.js';
 import { STADIUM, bowlSurface, carSurface, onStands, radiiAt } from './stadium-shape.js';
 import { hot, log, rumble } from '../lamp-game.js';
@@ -199,6 +200,10 @@ const CAR_HANDLING = {
   dumptruck: { mass: 16000, speed: 29.1, acceleration: 2.4, powerSpeed: 8, brake: 6, grip: 6.5, cornering: 6.2, wheelbase: 5.3, steer: 5, roll: 0.022, pitch: 0.03 }, // 65 mph, a governed tandem dump truck
   // the airport's rolling airstairs: a light truck under a tall flight of steps, slow and wide in a turn
   stairtruck: { mass: 5200, speed: 16, acceleration: 2.8, powerSpeed: 7, brake: 6.5, grip: 7, cornering: 7, wheelbase: 6.6, steer: 6, roll: 0.02, pitch: 0.025 },
+  // its fuel truck, a medium truck with a full tank behind the cab, and its baggage tug, governed to about 25 km/h
+  // with its carts behind it
+  fueltruck: { mass: 14000, speed: 26.8, acceleration: 2.6, powerSpeed: 8, brake: 6.2, grip: 6.8, cornering: 6.6, wheelbase: 4.8, steer: 5.5, roll: 0.022, pitch: 0.03 }, // 60 mph
+  tug: { mass: 3800, speed: 6.9, acceleration: 2.2, powerSpeed: 4, brake: 6, grip: 8, cornering: 10, wheelbase: 1.64, steer: 9, roll: 0.008, pitch: 0.02 }, // 15 mph
   // a semi (trailers.js): a 13-litre diesel governed at 70 mph pulling 70,000 lb, long in its turns; its trailer is a
   // body of its own behind it (towTrailer)
   semi: { mass: 30000, speed: 31.3, acceleration: 1.5, powerSpeed: 7, brake: 5.2, grip: 6.5, cornering: 6.5, wheelbase: TRACTOR.wheelbase, steer: 5, lock: 0.7, roll: 0.02, pitch: 0.018 },
@@ -211,16 +216,16 @@ const CAR_HANDLING = {
 // (every kind the player drives keeps its own size on its entity, boxW and boxL, which traffic.js reads too)
 // the electric kinds (audio-sources.js gives them a motor's whine, not an engine)
 const ELECTRIC_CARS = new Set(['evsedan', 'evhatch', 'evsuv', 'evpickup', 'wedgetruck']);
-const MACHINE_BOX = { dumptruck: [1.3, 4.6], excavator: [1.45, 2.4], stairtruck: [1.25, 5.3] };
+const MACHINE_BOX = { dumptruck: [1.3, 4.6], excavator: [1.45, 2.4], stairtruck: [1.25, 5.3], fueltruck: GROUND.fueltruck.box, tug: GROUND.tug.box };
 let paintSlots = 0; // each player's car materials their own (createCarEntity)
-const MACHINES = { dumptruck: 'Dump Truck', excavator: 'Excavator', stairtruck: 'Airstairs' };
+const MACHINES = { dumptruck: 'Dump Truck', excavator: 'Excavator', stairtruck: 'Airstairs', fueltruck: 'Fuel Truck', tug: 'Baggage Tug' };
 // How fast each kind goes backwards (m/s), where that isn't a car's reverse gear (CAR_DRIVE): a motorbike has none and
 // is walked back astride it, a bicycle or a scooter is pushed back on foot, a hoverboard tilts back gently, the trucks
 // back up in their low reverse gear and the excavator's tracks run as fast either way
 const REVERSE = {
   sportbike: 1, cruiser: 1, scooter: 1, touring: 1, adventure: 1,
   bicycle: 1.2, ebike: 1.2, escooter: 1.2, hoverboard: 2,
-  dumptruck: 3.5, stairtruck: 3, excavator: 1.5, semi: 3.4
+  dumptruck: 3.5, stairtruck: 3, fueltruck: 3.4, tug: 2.5, excavator: 1.5, semi: 3.4
 };
 // (and the snowplow's, the tow truck's and the trail buggy's: special-vehicles.js)
 Object.assign(CAR_HANDLING, SPECIAL_HANDLING);
@@ -244,6 +249,8 @@ const carDrive = (kind) => {
 };
 // Faster than this (m/s, about 14 km/h) and getting out of the car is a tumble out of its door
 const EXIT_SPEED = 4;
+// and faster than this (m/s, about 7 mph) the driver doesn't climb down out of a train's cab at all (main.js says so)
+const TRAIN_STEP_DOWN = 3;
 // Higher than this (m) over the ground and out of the helicopter is a parachute jump
 const CHUTE_HEIGHT = 7;
 // The helicopter's ceiling: high enough for a long skydive (about half a minute of free fall); audio-sources.js has it too
@@ -761,6 +768,9 @@ class ThirdPersonControllerManager {
   teleportActiveTo(x, z, heading = Math.PI, savedAltitude = null) {
     if (this.entities.person.onBus) { this.traffic?.leaveBus(); this.getOffBus(null); }
     const ent = this.getActiveEntity();
+    // (somewhere else from a train's cab: the train is left standing on its line, and the player is there in their
+    // own car, as a new game starts them; a train can't go anywhere but along its line)
+    if (this.activeMode === 'car' && ent.train) this.restyleCar({ ...OWN_CAR });
     this.resetInput();
     if (!Number.isFinite(heading)) heading = ent.heading;
     if (this.activeMode === 'kayak') {
@@ -1330,6 +1340,36 @@ class ThirdPersonControllerManager {
     // (its own matrices, forced: the city's are frozen once built, main.js, and this group isn't one the frame updates)
     t.mesh.updateMatrixWorld(true);
   }
+  // A baggage tug's carts behind it (airport.js GROUND): each pinned at the hitch ahead of it as a trailer is
+  // (trailers.js towStep), on the ground under its middle, its wheels rolling as far as it went. They're the tug's
+  // root's children, so they come and go with it, posed in the world and put into its frame as it's drawn. Set straight
+  // behind it again after a jump (a reload, a teleport), or at the headings `cartsFrom` once it's taken where it was
+  // left with them turned
+  poseCarts(c) {
+    const carts = c.carts, C = GROUND.cart, root = c.mesh;
+    let hx = c.position.x + Math.sin(c.heading) * GROUND.tug.hitch, hz = c.position.z + Math.cos(c.heading) * GROUND.tug.hitch;
+    const from = c.cartsFrom, at = c._cartsAt ??= { hx: NaN, hz: NaN };
+    const reset = from || !(Math.hypot(hx - at.hx, hz - at.hz) < 6);
+    at.hx = hx; at.hz = hz;
+    c.cartsFrom = null;
+    root.updateMatrix();
+    const inv = (this._cartInv ??= new THREE.Matrix4()).copy(root.matrix).invert();
+    const m = this._cartM ??= new THREE.Matrix4(), q = this._cartQ ??= new THREE.Quaternion(), p = this._cartP ??= new THREE.Vector3();
+    const one = this._cartOne ??= new THREE.Vector3(1, 1, 1), up = this._cartUp ??= new THREE.Vector3(0, 1, 0);
+    for (const [k, t] of carts.entries()) {
+      const ax = t.ax, az = t.az;
+      if (reset) towStraight(t, hx, hz, Number.isFinite(from?.[k]) ? from[k] : k ? carts[k - 1].yaw : c.heading, C.axle);
+      else towStep(t, hx, hz, C.axle);
+      const sn = Math.sin(t.yaw), cs = Math.cos(t.yaw);
+      const rolled = reset ? 0 : (t.ax - ax) * sn + (t.az - az) * cs;
+      t.spin = (t.spin + Math.max(-0.48, Math.min(0.48, rolled / C.tyre))) % (Math.PI * 2);
+      for (const w of t.tires) w.rotation.x = t.spin;
+      const gy = this.getGroundHeight(hx - sn * C.gap / 2, hz - cs * C.gap / 2, 'car', c.position.y + 1);
+      m.compose(p.set(hx, gy, hz), q.setFromAxisAngle(up, t.yaw), one).premultiply(inv);
+      m.decompose(t.group.position, t.group.quaternion, t.group.scale);
+      hx -= sn * C.gap; hz -= cs * C.gap;
+    }
+  }
   // The boat on the player's trailer, when it's far enough in the water to float off it: where (trailers.js boatOff)
   ownBoatAfloat() {
     const t = this.entities.car.trailer;
@@ -1469,21 +1509,34 @@ class ThirdPersonControllerManager {
   }
 
   // A dump truck or an excavator from the road work, driven as the car is: the same model as the ones at the digs, in
-  // their worn, muddy material; the truck's wheels turn and its front pair steers, the excavator crawls on its tracks
+  // their worn, muddy material; the truck's wheels turn and its front pair steers, the excavator crawls on its tracks.
+  // And the airport's: its airstairs, its fuel truck and a baggage tug, whose carts follow it (poseCarts)
   createMachineEntity(look, root, reuseLights = null) {
     root.name = 'PlayerCar';
     const truck = look.kind === 'dumptruck';
     const mat = this.roadWork?.material || new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.7 });
     const chassisPivot = new THREE.Group();
     root.add(chassisPivot);
-    const stairs = look.kind === 'stairtruck';
+    const stairs = look.kind === 'stairtruck', fuel = look.kind === 'fueltruck', tug = look.kind === 'tug';
+    const wheels = [], carts = [];
     if (stairs) chassisPivot.add(buildStairTruck());
-    else {
+    else if (fuel || tug) {
+      // (its wheels on the root, as a car's are, the front pair steering; a tug's carts there too, posed in the world)
+      const made = buildGroundVehicle(look.kind);
+      chassisPivot.add(made.body);
+      for (const w of made.wheels) {
+        root.add(w.pivot);
+        wheels.push({ steerPivot: w.pivot, tire: w.tire, isFront: w.front });
+      }
+      for (const c of made.carts) {
+        root.add(c.group);
+        carts.push({ group: c.group, tires: c.tires, yaw: 0, ax: 0, az: 0, spin: 0 });
+      }
+    } else {
       const body = new THREE.Mesh(truck ? (this._truckGeo ??= dumpTruckGeo(false)) : (this._excavatorGeo ??= excavatorGeo()), mat);
       body.castShadow = body.receiveShadow = true;
       chassisPivot.add(body);
     }
-    const wheels = [];
     if (truck) {
       for (const w of TRUCK_WHEELS) {
         const side = Math.sign(w.x);
@@ -1505,7 +1558,8 @@ class ThirdPersonControllerManager {
     shadow.renderOrder = 998;
     root.add(shadow);
     // the truck's headlamps in its fenders; the excavator's work lamps on its house
-    const lamp = truck ? { headlight: [0.98, 1.42], zFront: 4.36 } : stairs ? { headlight: [0.82, 1.12], zFront: 5.56 } : { headlight: [0.7, 2.2], zFront: 0.75 };
+    const lamp = truck ? { headlight: [0.98, 1.42], zFront: 4.36 } : stairs ? { headlight: [0.82, 1.12], zFront: 5.56 }
+      : fuel ? { headlight: [0.86, 1.2], zFront: 4.34 } : tug ? { headlight: [0.5, 1.1], zFront: 1.47 } : { headlight: [0.7, 2.2], zFront: 0.75 };
     const headLights = [];
     for (const side of [-1, 1]) {
       const old = reuseLights?.[side < 0 ? 0 : 1];
@@ -1518,16 +1572,17 @@ class ThirdPersonControllerManager {
     return {
       type: 'car',
       machine: look.kind,
-      boxW: hw, boxL: hl, wheelRadius: 0.54,
+      boxW: hw, boxL: hl, wheelRadius: GROUND[look.kind]?.tyre ?? 0.54,
       label: MACHINES[look.kind],
+      ...(carts.length ? { carts } : {}),
       gears: look.kind !== 'excavator', // it crawls on tracks
       mesh: root, chassisPivot, carState: null, headLights, wheels,
       position: new THREE.Vector3(-19.2, 0.0, SPAWN_Z + 12), prevX: -19.2, prevZ: SPAWN_Z + 12,
       heading: Math.PI, speed: 0, vx: 0, vz: 0, angularVel: 0, pitchVel: 0, rollVel: 0, heaveY: 0, heaveVel: 0,
       lastCollisionSpark: null, steerAngle: 0, wheelSpin: 0,
-      cameraTargetOffset: new THREE.Vector3(0, truck ? 2.4 : stairs ? 3.2 : 2.6, 0),
-      chaseDistance: truck ? 14 : stairs ? 15 : 12,
-      chaseHeight: truck ? 4.6 : stairs ? 5.4 : 5,
+      cameraTargetOffset: new THREE.Vector3(0, truck || fuel ? 2.4 : stairs ? 3.2 : tug ? 1.4 : 2.6, 0),
+      chaseDistance: truck || fuel ? 14 : stairs ? 15 : tug ? 13 : 12,
+      chaseHeight: truck || fuel ? 4.6 : stairs ? 5.4 : tug ? 4.2 : 5,
       drive: carDrive(look.kind)
     };
   }
@@ -1794,29 +1849,13 @@ class ThirdPersonControllerManager {
     if (!look || !(BODY_SPECS[look.kind] || MOTO_SPECS[look.kind] || MACHINES[look.kind] || SPECIALS[look.kind] || look.kind === 'semi')) return;
     // a fast car taken for the first time has a bottle or not, and keeps it (carLook.nos)
     if (NOS_KINDS.has(look.kind) && look.nos === undefined) look = { ...look, nos: isOwnCar(look) || Math.random() < 1 / 3 };
+    // (a train they had is left where it stands: railways.js)
+    if (car.train) this.leaveTrain();
     const root = car.mesh;
     const lights = car.headLights;
-    for (const spot of lights || []) { spot.removeFromParent(); spot.target.removeFromParent(); }
-    for (const child of [...root.children]) root.remove(child);
+    this.stripCar(car);
     const fresh = this.createCarEntity(look, root, lights);
     const { position, heading } = car;
-    // what only a bike has goes with it, so a car after a bike neither leans like one nor throws its driver
-    car.riderMesh?.removeFromParent();
-    // (and a trailer only behind what's towing it)
-    this.dropTrailer(car);
-    delete car.trailer; delete car.rig; delete car.mass;
-    // (and a car always shows its gear and revs, whatever had none before it)
-    delete car.bike; delete car.quiet; delete car.riderMesh; delete car.riderPose; delete car.machine; delete car.boxW; delete car.boxL; delete car.gears;
-    // (and what's only a special vehicle's: special-vehicles.js)
-    car.lifted?.mesh.removeFromParent();
-    for (const k of ['special', 'lifted', 'lift', 'liftUp', 'corners', 'allTerrain', 'tumbleK', '_wasAir', '_airSpeed']) delete car[k];
-    // (and the last one's burnout, wheelie and pops: what a heavy machine or a semi, with no bottle, never has)
-    for (const k of ['burnout', 'rearSpin', 'spinSpeed', 'wheelie', 'wheelieVel', 'wheelieShown', 'wheelieClock', 'pops', 'popRowdy',
-      'popClock', 'popQueue', 'popHeld', 'popFromNos', 'sinceHard', 'lastThrottle', 'thumps']) delete car[k];
-    // (and a siren and light bar only on a cruiser or the ambulance, off as it's taken)
-    delete car.sirenKind; delete car.lightbar; car.siren = false;
-    this._motoThrow = 0;
-    // (on its wheels: a car taken where it's parked keeps nothing of how the last one was flying)
     Object.assign(car, { nos: null, nosFlames: null }, fresh, { position, heading, prevX: position.x, prevZ: position.z, airborne: false, vy: 0, flightTime: 0, coasting: false, tumble: null });
     root.traverse((child) => {
       if (child.isMesh && !child.material?.transparent && !child.material?.isMeshBasicNodeMaterial) {
@@ -1828,6 +1867,102 @@ class ThirdPersonControllerManager {
     root.position.copy(position);
     root.rotation.y = heading;
     root.updateMatrixWorld(true);
+  }
+
+  // The car's body taken off its root, and what went only with that kind of vehicle forgotten (restyleCar, boardTrain)
+  stripCar(car) {
+    const root = car.mesh;
+    for (const spot of car.headLights || []) { spot.removeFromParent(); spot.target.removeFromParent(); }
+    for (const child of [...root.children]) root.remove(child);
+    // what only a bike has goes with it, so a car after a bike neither leans like one nor throws its driver
+    car.riderMesh?.removeFromParent();
+    // (and a trailer only behind what's towing it)
+    this.dropTrailer(car);
+    delete car.trailer; delete car.rig; delete car.mass;
+    // (and a car always shows its gear and revs, whatever had none before it)
+    delete car.bike; delete car.quiet; delete car.riderMesh; delete car.riderPose; delete car.machine; delete car.boxW; delete car.boxL; delete car.gears;
+    delete car.carts; delete car.cartsFrom; delete car._cartsAt; // (a tug's carts: poseCarts)
+    // (and what's only a special vehicle's: special-vehicles.js)
+    car.lifted?.mesh.removeFromParent();
+    for (const k of ['special', 'lifted', 'lift', 'liftUp', 'corners', 'allTerrain', 'tumbleK', '_wasAir', '_airSpeed', 'busState']) delete car[k];
+    // (and the last one's burnout, wheelie and pops: what a heavy machine or a semi, with no bottle, never has)
+    for (const k of ['burnout', 'rearSpin', 'spinSpeed', 'wheelie', 'wheelieVel', 'wheelieShown', 'wheelieClock', 'pops', 'popRowdy',
+      'popClock', 'popQueue', 'popHeld', 'popFromNos', 'sinceHard', 'lastThrottle', 'thumps']) delete car[k];
+    // (and a siren and light bar only on a cruiser or the ambulance, off as it's taken)
+    delete car.sirenKind; delete car.lightbar; car.siren = false;
+    this._motoThrow = 0;
+  }
+
+  // (Lamp) A train's locomotive taken (railways.js nearestCab, main.js getInOrOut): the player's car is the train now,
+  // as a snowplow or a semi taken is, but with no body of its own: it's the driver's seat in the lead cab, carried
+  // along the line by the train (driveTrain), the train's cars drawn where they always are. The camera rides high and
+  // well back over the cars behind. `back`: climbed into the cab at its tail (the passenger train's), which leads now.
+  boardTrain(t, back = false) {
+    const car = this.entities.car, rail = this.railways;
+    if (!t || !rail) return false;
+    if (car.train && car.train !== t) this.leaveTrain();
+    this.stripCar(car);
+    const chassisPivot = new THREE.Group();
+    car.mesh.add(chassisPivot);
+    rail.take(t, back);
+    Object.assign(car, { train: t, label: t.label.replace(/\b\w/g, (ch) => ch.toUpperCase()), chassisPivot, wheels: [], carState: null, contactShadow: null, nos: null, nosFlames: null, drive: null,
+      gears: false, boxW: 1.55, boxL: 3, wheelRadius: 0.46, mass: 120000, airborne: false, vy: 0, flightTime: 0, coasting: false, tumble: null,
+      cameraTargetOffset: new THREE.Vector3(0, 4.4, 0), chaseDistance: 26, chaseHeight: 8.5 });
+    this.stopCar(car);
+    this.seatInTrain(car);
+    car.speed = t.v;
+    this.carLook = { kind: 'train', train: t.name, s: t.s, dir: t.dir, flipped: rail.flipped(t) };
+    return true;
+  }
+
+  // A reload's train (main.js): the one they had, put back where it stood on its line and theirs again
+  resumeTrain(look) {
+    const t = this.railways?.restore(look?.train, look?.s, look?.dir, look?.flipped);
+    if (!t || !this.boardTrain(t)) return false;
+    // (going as it was, through a change to the game's code)
+    if (Number.isFinite(look.v)) this.entities.car.speed = t.v = look.v;
+    return true;
+  }
+
+  // Out of the train for good (they've taken something else, or gone elsewhere): it's left standing where it is, and
+  // back on its timetable once they're well away (railways.js release)
+  leaveTrain() {
+    const car = this.entities.car;
+    if (!car.train) return;
+    this.railways?.release(car.train);
+    delete car.train;
+    car.speed = 0;
+  }
+
+  // the car where the driver sits in the train's lead cab, facing the way its head points
+  seatInTrain(car) {
+    const at = this.railways.cab(car.train, this._seat ??= { x: 0, y: 0, z: 0, heading: car.heading });
+    car.position.set(at.x, at.y, at.z);
+    car.heading = at.heading;
+    car.prevX = at.x;
+    car.prevZ = at.z;
+    car.mesh.position.copy(car.position);
+    car.mesh.rotation.y = car.heading;
+  }
+
+  // Driving the train (railways.js drive): W the throttle, S the brakes (and backing up slowly once stopped), Space
+  // all its brakes at once; A and D do nothing, its line steers it. A hit (the end of the line, another train) is felt
+  // and heard as a car's crash is.
+  driveTrain(c, dt) {
+    const t = c.train;
+    const power = Math.max(0, +this.keys.forward || 0), brake = Math.max(0, +this.keys.backward || 0);
+    const bump = this.railways.drive(t, dt, power, brake, (+this.keys.up || 0) > 0.5);
+    this.seatInTrain(c);
+    c.speed = t.v;
+    c.vx = c.vz = c.angularVel = 0;
+    c.skid = 0;
+    this.carLook.s = t.s;
+    this.carLook.dir = t.dir;
+    if (bump > 0.5) {
+      rumble(0, Math.min(1, 0.4 + bump * 0.08), Math.min(1, 0.5 + bump * 0.08), 0.3);
+      const sn = Math.sin(c.heading), cs = Math.cos(c.heading), f = t.v >= 0 ? 1 : -1;
+      this.reportCollision(c, t.cars[0], 'building', c.position.x + sn * 3 * f, c.position.y + 1, c.position.z + cs * 3 * f, -sn * f, 0, -cs * f, bump);
+    }
   }
 
   // The car where it is now, standing still
@@ -1978,13 +2113,25 @@ class ThirdPersonControllerManager {
   }
 
   // The player's boat as a kayak or as a pedal boat from the Gallup Park livery: its hull, and where the paddler sits
-  // (or as the motorboat off a boat trailer, its stripe `hex`)
+  // (or as the motorboat off a boat trailer, its stripe `hex`; or as a canoe or a rowboat off a dock, or a tube taken
+  // over from a tuber, its colour `hex`: player-boats.js)
   dressBoat(kind, hex = null) {
     const k = this.entities.kayak;
-    k.boat = kind === 'paddleboat' || kind === 'motorboat' ? kind : 'kayak';
-    const pedal = k.boat === 'paddleboat', motor = k.boat === 'motorboat';
-    for (const o of k.kayakParts) o.visible = !pedal && !motor;
-    if (!pedal && !motor) {
+    k.boat = kind === 'paddleboat' || kind === 'motorboat' || OPEN_BOATS.includes(kind) ? kind : 'kayak';
+    const pedal = k.boat === 'paddleboat', motor = k.boat === 'motorboat', open = OPEN_BOATS.includes(k.boat);
+    for (const o of k.kayakParts) o.visible = k.boat === 'kayak';
+    k.openBoats ??= {};
+    if (open && !k.openBoats[k.boat]) {
+      k.openBoats[k.boat] = buildOpenBoat(k.boat);
+      k.tiltPivot.add(k.openBoats[k.boat].group);
+    }
+    for (const [name, o] of Object.entries(k.openBoats)) o.group.visible = name === k.boat;
+    k.open = open ? k.openBoats[k.boat] : null;
+    if (open) {
+      k.open.recolor(hex);
+      k.boatHex = hex ?? undefined;
+    }
+    if (k.boat === 'kayak') {
       // a kayak thrown off a car into the river and got into keeps its own color; else the player's own red
       const kh = hex ?? null;
       if (k.kayakHex !== kh) {
@@ -1995,9 +2142,15 @@ class ThirdPersonControllerManager {
       k.boatHex = kh ?? undefined;
     }
     k.pedalBoat.visible = pedal;
-    k.seat.set(pedal ? 0.32 : motor ? -0.52 : 0, pedal ? 0.26 : motor ? 0.4 : 0.02, pedal ? -0.22 : motor ? -0.36 : -0.14);
-    k.label = pedal ? 'Pedal boat' : motor ? 'Motorboat' : 'Kayak';
-    k.chaseDistance = motor ? 11 : 7.6;
+    if (open) k.seat.copy(k.open.seat);
+    else k.seat.set(pedal ? 0.32 : motor ? -0.52 : 0, pedal ? 0.26 : motor ? 0.4 : 0.02, pedal ? -0.22 : motor ? -0.36 : -0.14);
+    // (the first-person eye at the paddler's or rower's head: cameras.js)
+    k.pov = open ? k.open.pov : null;
+    k.label = pedal ? 'Pedal boat' : motor ? 'Motorboat' : { canoe: 'Canoe', rowboat: 'Rowboat', tube: 'Tube' }[k.boat] ?? 'Kayak';
+    k.chaseDistance = motor ? 11 : k.boat === 'canoe' || k.boat === 'rowboat' ? 8.4 : k.boat === 'tube' ? 6.4 : 7.6;
+    // (a new stroke for each: the canoe's side, the oars' and the hands' own times)
+    k.side = k.sideBlend = k.oar = k.oarAmp = k.hand = undefined;
+    k.yawKick = 0;
     k.chaseHeight = motor ? 3.6 : 2.3;
     k.cameraTargetOffset.set(0, motor ? 1.3 : 0.85, 0);
     if (motor) {
@@ -2058,14 +2211,15 @@ class ThirdPersonControllerManager {
       }
       // out in open water: over the side and into it, beside the boat, swimming (or standing, where it's shallow)
       if (!spot) {
-        const wide = v.boat === 'motorboat' ? 1.9 : v.boat === 'paddleboat' ? 1.6 : 1.1;
+        const wide = v.boat === 'motorboat' ? 1.9 : v.boat === 'paddleboat' || v.boat === 'rowboat' ? 1.6 : 1.1;
         for (const s of [wide, -wide, wide + 0.8, -(wide + 0.8)]) {
           const x = v.position.x + cs * s, z = v.position.z - sn * s;
           if (riverDepth(x, z) > 0.08 && !(this.livery?.dockTop(x, z) > -Infinity) && !(this.docks?.dockTop(x, z) > -Infinity)) { spot = { x, z, wet: true }; break; }
         }
       }
     } else {
-      const side = v.type === 'car' ? 1.75 : v.type === 'helicopter' ? 2.4 : 0.8;
+      // (down from a train's cab onto the ballast beside it)
+      const side = v.train ? 2.3 : v.type === 'car' ? 1.75 : v.type === 'helicopter' ? 2.4 : 0.8;
       const end = v.type === 'car' ? 3.4 : v.type === 'helicopter' ? 7.5 : 1.6;
       // Lamp: set down (or parked by a jump) on a building's roof, out onto that roof beside it, to walk about up there:
       // the spots beside it are all inside the building as the ground sees them (Crisler Center's roof)
@@ -2123,6 +2277,8 @@ class ThirdPersonControllerManager {
       if (up > 0.8) return up > CHUTE_HEIGHT ? 'chute' : 'drop';
     }
     // (and from one in the air or going over, at any speed: out of its door where it is, not set down on the ground)
+    // (never off a train: it's stopped first, enterOrExit)
+    if (mode === 'car' && v.train) return null;
     if (mode === 'car' && (v.airborne || v.tumble || Math.hypot(v.speed, v.vx || 0, v.vz || 0) > EXIT_SPEED)) return 'thrown';
     return null;
   }
@@ -2143,9 +2299,17 @@ class ThirdPersonControllerManager {
       // out the door at its speed, and it rolls on without anyone (bailOut)
       const jump = this.exitJump();
       if (jump) { p.riding = mode; return { mode: 'person', jump }; }
+      // down from a train's cab only once it's stopped or all but (main.js says so), and it stands there on its brakes
+      if (mode === 'car' && v.train) {
+        if (Math.abs(v.train.v) > TRAIN_STEP_DOWN) return null;
+        v.train.v = 0;
+      }
       v.speed = 0;
       if (mode === 'car') this.stopCar(v);
       if (mode === 'helicopter') v.verticalSpeed = 0;
+      // alongside a kayaker or a tuber on the river: theirs is taken over, as from the bank (river-people.js)
+      const drifting = mode === 'kayak' && !v.beached ? this.riverPeople?.nearest?.(v.position.x, v.position.z, v.boat === 'motorboat' ? 2.6 : 2) : null;
+      if (drifting) return { mode: 'kayak', river: drifting };
       if (mode === 'kayak') v.driftX = v.driftZ = v.turnVel = 0;
       p.riding = mode;
       return { mode: 'person' };
@@ -2165,8 +2329,8 @@ class ThirdPersonControllerManager {
     };
     for (const [m, reach] of [['car', 4.2], ['cyclist', 2.4], ['kayak', 7], ['helicopter', 7.5]]) {
       const e = this.entities[m];
-      // airstairs left standing are taken back as the airport's (nearestStairs below)
-      if (m === 'car' && e.machine === 'stairtruck' && !this.airport?.stairsHeld && this.airport?.nearestStairs?.(e.position.x, e.position.z, 1)) continue;
+      // airstairs or a ground truck left standing are taken back as the airport's (nearestGround below)
+      if (m === 'car' && GROUND_KINDS.has(e.machine) && !this.airport?.groundHeld && this.airport?.nearestGround?.(e.position.x, e.position.z, 1, e.machine)) continue;
       if (m === 'helicopter' && e.position.y - this.helicopterFloor(e, e.position.y) > 0.8) continue;
       consider(m, e.position.x, e.position.z, reach);
     }
@@ -2179,6 +2343,9 @@ class ThirdPersonControllerManager {
     // a canoe, kayak or rowboat tied up at a dock (boat-docks.js)
     const tied = this.docks?.nearest(p.position.x, p.position.z, 3.2);
     if (tied && tied.d / 3.2 * facing(tied.x, tied.z) < score) { score = tied.d / 3.2 * facing(tied.x, tied.z); best = { mode: 'kayak', tied }; }
+    // a kayaker or a tuber going by on the river, within reach from the bank or the shallows (river-people.js)
+    const river = this.riverPeople?.nearest?.(p.position.x, p.position.z, 3);
+    if (river && river.d / 3 * facing(river.x, river.z) < score) { score = river.d / 3 * facing(river.x, river.z); best = { mode: 'kayak', river }; }
     // a boat on its trailer, backed into the water till it floats: the player's own, or one left there; or one launched
     // before and left floating (trailers.js)
     const far = (d) => d / 3.2;
@@ -2198,6 +2365,9 @@ class ThirdPersonControllerManager {
     // a helicopter parked at the airport (airport.js)
     const pad = this.airport?.nearest(p.position.x, p.position.z, 7.5, facing);
     if (pad && pad.d / 7.5 * facing(pad.x, pad.z) < score) { score = pad.d / 7.5 * facing(pad.x, pad.z); best = { mode: 'helicopter', pad }; }
+    // and the police helicopter on its spot there, when it isn't up (police-heli.js)
+    const cop = this.policeHeli?.nearest?.(p.position.x, p.position.z, 7.5);
+    if (cop && cop.d / 7.5 * facing(cop.x, cop.z) < score) { score = cop.d / 7.5 * facing(cop.x, cop.z); best = { mode: 'helicopter', pad: { ...cop, police: true } }; }
     const near = parked?.nearest(p.position.x, p.position.z, 4.2, (c) => facing(c.x, c.z), p.position.y);
     if (near) consider('car', near.x, near.z, 4.2, near);
     // a dump truck or excavator at the road work, from beside its cab or tracks
@@ -2209,9 +2379,12 @@ class ThirdPersonControllerManager {
     // a semi backed up to a loading dock, from beside its cab (trailers.js)
     const semi = this.truckRigs?.nearest(p.position.x, p.position.z, 2.5);
     if (semi && semi.d / 2.5 * facing(semi.x, semi.z) < score) { score = semi.d / 2.5 * facing(semi.x, semi.z); best = { mode: 'car', semi }; }
-    // the airport's rolling airstairs, from beside the truck (airport.js)
-    const st = this.airport?.nearestStairs?.(p.position.x, p.position.z, 2.5);
-    if (st && st.d / 2.5 * facing(st.x, st.z) < score) { score = st.d / 2.5 * facing(st.x, st.z); best = { mode: 'car', stairs: st }; }
+    // the airport's rolling airstairs, its fuel truck and its baggage tugs, from beside the cab or the seat (airport.js)
+    const st = this.airport?.nearestGround?.(p.position.x, p.position.z, 2.5);
+    if (st && st.d / 2.5 * facing(st.x, st.z) < score) { score = st.d / 2.5 * facing(st.x, st.z); best = { mode: 'car', ground: st }; }
+    // a train's locomotive standing or creeping on its line, from beside its cab (railways.js)
+    const cab = this.railways?.nearestCab?.(p.position.x, p.position.z, p.position.y, 3);
+    if (cab && cab.d / 3 * facing(cab.x, cab.z) < score) { score = cab.d / 3 * facing(cab.x, cab.z); best = { mode: 'car', train: cab }; }
     // a car going by in traffic (traffic.js), within reach
     const passing = traffic?.nearestCar(p.position.x, p.position.z, 5);
     if (passing != null && passing / 5 < Math.min(1, score)) { score = passing / 5; best = { mode: 'car', moving: true }; }
@@ -2434,12 +2607,12 @@ class ThirdPersonControllerManager {
       b.vx -= wx * j; b.vz -= wz * j; b.w -= rn * j / I;
     }
   }
-  // On foot or a bike: out of the player's own car, left, and the trailer hitched to it (its airstairs are the
-  // airport's, climbed: airport.js)
+  // On foot or a bike: out of the player's own car, left, and the trailer hitched to it (its airstairs, fuel truck or
+  // tug left are the airport's, climbed or run into there: airport.js)
   meetOwnCar(pos, radius) {
     const c = this.entities.car, t = c.trailer;
     if (this.activeMode === 'car') return;
-    if (c.machine !== 'stairtruck') this.outOfBox(pos, radius, c.position, c.heading, c.boxW ?? 0.86, c.boxL ?? 2.18, c.rig === 'semi' ? 3.6 : c.machine ? 2.6 : c.bike ? 1.1 : 1.4);
+    if (!GROUND_KINDS.has(c.machine)) this.outOfBox(pos, radius, c.position, c.heading, c.boxW ?? 0.86, c.boxL ?? 2.18, c.rig === 'semi' ? 3.6 : c.machine ? 2.6 : c.bike ? 1.1 : 1.4);
     if (t?.placed) this.outOfBox(pos, radius, t.body.position, t.yaw, t.spec.halfW, t.spec.halfL, t.spec.top - 0.15);
   }
   outOfBox(pos, radius, at, yaw, halfW, halfL, top) {
@@ -3115,7 +3288,8 @@ class ThirdPersonControllerManager {
       const manned = this.activeMode === 'kayak' || !k.leftEmpty;
       if (manned && (this.activeMode === 'kayak' || dx * dx + dz * dz <= maxDistSq)) {
         k._paddlerHidden = false;
-        k.paddlerRig.paddle(k.tiltPivot, k.seat, k.hands, k.twist, k.boat === 'motorboat');
+        // (in a canoe or a rowboat, on its seat; the rower turned to face the stern: player-boats.js)
+        k.paddlerRig.paddle(k.open?.root ?? k.tiltPivot, k.seat, k.hands, k.twist, k.boat === 'motorboat' || !!k.open?.chair);
         k.paddlerCrowd.begin();
         k.paddlerCrowd.add(k.paddlerRig, 0);
         k.paddlerCrowd.end();
@@ -3179,7 +3353,8 @@ class ThirdPersonControllerManager {
     // a car left on the track (standing or rolling on its own) is shoved by a train as the driven one is, and rolls on
     // from it
     const left = this.entities.car;
-    if (this.activeMode !== 'car' && left && this.railways?.trains?.length) {
+    // (not the train they drive, left standing: it's the train)
+    if (this.activeMode !== 'car' && left && !left.train && this.railways?.trains?.length) {
       this.collideTrains(left);
       if (Math.abs(left.speed) > 0.05 || Math.hypot(left.vx || 0, left.vz || 0) > 0.05) left.coasting = true;
     }
@@ -3246,6 +3421,8 @@ class ThirdPersonControllerManager {
           e.groundRoll = e.airborne || e.tumble ? e.groundRoll : roll;
         }
         e.mesh.rotation.set(-pitch, e.heading, e.type === 'car' ? -roll : 0, 'YXZ');
+        // (a tug's carts behind it, where it's drawn now)
+        if (e.carts) this.poseCarts(e);
         // (its soft shadow on the road, carried with the model: tipped well over or up off the ground it stood up beside
         // the wheels, so it's hidden till it's back down; the sun's shadow is the car's still)
         if (e.contactShadow) {
@@ -3906,6 +4083,8 @@ class ThirdPersonControllerManager {
   updateCar(dt) {
     if (dt <= 0) return;
     const c = this.entities.car;
+    // (a train is driven along its line, not as a car: driveTrain)
+    if (c.train) { this.driveTrain(c, dt); return; }
     // (riding out a crash, it's the simulation that moves it, tumbleStep: the speeds it shows aren't driven)
     if (c.tumble) { c.speed = 0; c.vx = 0; c.vz = 0; c.angularVel = 0; }
     const D = this.roadDrive(c, c.drive || (c.drive = carDrive(this.carLook?.kind)));
@@ -4989,49 +5168,60 @@ class ThirdPersonControllerManager {
     const effort = Math.min(1, Math.max(Math.abs(throttle), Math.abs(turn)));
     if (k.boat === 'paddleboat') { this.updatePedalBoat(dt, k, throttle, turn); return; }
     if (k.boat === 'motorboat') { this.updateMotorboat(dt, k, throttle, turn, elapsed); return; }
-    k.strokeAmp += ((effort > 0.05 ? 1 : 0) - k.strokeAmp) * Math.min(1, dt * 4);
-    const entry = (phase) => Math.floor((phase - 0.15 * Math.PI) / Math.PI);
-    const before = entry(k.stroke);
     // a sprint: held hard forward, the first few seconds of it come harder and quicker, till the paddler's breath runs
     // out; easing off (or stopping) gets it back
     k.burst ??= 1;
     if (throttle > 0.95) k.burst = Math.max(0, k.burst - dt / 6);
     else if (throttle < 0.6) k.burst = Math.min(1, k.burst + dt / 8);
     const sprint = throttle > 0.95 ? Math.min(1, k.burst * 3) : 0;
-    if (effort > 0.05) k.stroke += dt * Math.PI * 2 * 0.72 * (0.6 + 0.4 * effort) * (1 + 0.35 * sprint) * (throttle < 0 ? -1 : 1);
-    const s = Math.sin(k.stroke), as = Math.abs(s);
-    const deep = as < 0.7 ? (as / 0.7) ** 2 * (3 - 2 * as / 0.7) : 1; // held down through the pull
-    const roll = k.strokeAmp * 0.84 * Math.sign(s) * deep;
-    const yaw = k.strokeAmp * 0.55 * Math.cos(k.stroke);
-    k.paddle.rotation.set(0, yaw, roll, 'YZX');
-    const dx = Math.cos(roll) * Math.cos(yaw), dy = Math.sin(roll), dz = -Math.cos(roll) * Math.sin(yaw);
-    const c = k.paddle.position;
-    k.hands[0].set(c.x + dx * 0.34, c.y + dy * 0.34, c.z + dz * 0.34);
-    k.hands[1].set(c.x - dx * 0.34, c.y - dy * 0.34, c.z - dz * 0.34);
-    k.twist = -yaw * 0.6;
-    // the lower blade's middle (in the kayak's frame), and how much of the blade is under the water line
-    const down = dy > 0 ? -1 : 1;
-    const bx = c.x + down * dx * 1.02, by = c.y + down * dy * 1.02, bz = c.z + down * dz * 1.02;
-    const wet = Math.max(0, Math.min(1, (0.02 - by) / 0.16 + 0.5));
+    // a canoe, a rowboat or a tube: paddled, rowed or paddled by hand as it is (player-boats.js), and going as it goes
+    const feel = k.open ? FEEL[k.boat] : null;
+    let wet, roll;
     const sh = Math.sin(k.heading), ch = Math.cos(k.heading);
-    const bladeX = k.position.x + bx * ch + bz * sh, bladeZ = k.position.z - bx * sh + bz * ch;
-    if (entry(k.stroke) !== before) {
-      k.strokes++;
-      k.strokeSide = -down;
-      this.kayakRipple(k, bladeX, bladeZ, 1);
+    if (feel) {
+      const ripple = (lx, lz, strength) => this.kayakRipple(k, k.position.x + lx * ch + lz * sh, k.position.z - lx * sh + lz * ch, strength);
+      ({ wet, roll } = k.open.stroke(k, dt, throttle, turn, effort, sprint, ripple));
+    } else {
+      k.strokeAmp += ((effort > 0.05 ? 1 : 0) - k.strokeAmp) * Math.min(1, dt * 4);
+      const entry = (phase) => Math.floor((phase - 0.15 * Math.PI) / Math.PI);
+      const before = entry(k.stroke);
+      if (effort > 0.05) k.stroke += dt * Math.PI * 2 * 0.72 * (0.6 + 0.4 * effort) * (1 + 0.35 * sprint) * (throttle < 0 ? -1 : 1);
+      const s = Math.sin(k.stroke), as = Math.abs(s);
+      const deep = as < 0.7 ? (as / 0.7) ** 2 * (3 - 2 * as / 0.7) : 1; // held down through the pull
+      roll = k.strokeAmp * 0.84 * Math.sign(s) * deep;
+      const yaw = k.strokeAmp * 0.55 * Math.cos(k.stroke);
+      k.paddle.rotation.set(0, yaw, roll, 'YZX');
+      const dx = Math.cos(roll) * Math.cos(yaw), dy = Math.sin(roll), dz = -Math.cos(roll) * Math.sin(yaw);
+      const c = k.paddle.position;
+      k.hands[0].set(c.x + dx * 0.34, c.y + dy * 0.34, c.z + dz * 0.34);
+      k.hands[1].set(c.x - dx * 0.34, c.y - dy * 0.34, c.z - dz * 0.34);
+      k.twist = -yaw * 0.6;
+      // the lower blade's middle (in the kayak's frame), and how much of the blade is under the water line
+      const down = dy > 0 ? -1 : 1;
+      const bx = c.x + down * dx * 1.02, by = c.y + down * dy * 1.02, bz = c.z + down * dz * 1.02;
+      wet = Math.max(0, Math.min(1, (0.02 - by) / 0.16 + 0.5));
+      const bladeX = k.position.x + bx * ch + bz * sh, bladeZ = k.position.z - bx * sh + bz * ch;
+      if (entry(k.stroke) !== before) {
+        k.strokes++;
+        k.strokeSide = -down;
+        this.kayakRipple(k, bladeX, bladeZ, 1);
+      }
+      if (wet > 0.5 && !k._bladeIn) k._bladeIn = true;
+      else if (wet < 0.2 && k._bladeIn) { k._bladeIn = false; this.kayakRipple(k, bladeX, bladeZ, 0.6); }
     }
-    if (wet > 0.5 && !k._bladeIn) k._bladeIn = true;
-    else if (wet < 0.2 && k._bladeIn) { k._bladeIn = false; this.kayakRipple(k, bladeX, bladeZ, 0.6); }
 
     // Only a blade in the water moves the kayak: each pull surges it on, and the hull's drag (rising with the square
     // of its speed) slows it between strokes: about 3 m/s (6-7 mph) through the water, about 4 (9 mph) in a sprint
     // (quicker than a touring paddler's 2: the person found that too slow to enjoy)
-    const pull = Math.abs(throttle) > 0.05 ? wet * Math.sign(throttle) * 5.6 * (0.6 + 0.4 * Math.abs(throttle)) * (1 + 0.75 * sprint) : 0;
+    const pull = Math.abs(throttle) > 0.05 ? wet * Math.sign(throttle) * (feel?.pull ?? 5.6) * (0.6 + 0.4 * Math.abs(throttle)) * (1 + 0.75 * sprint) : 0;
     // (a sleek hull: it glides on between strokes)
-    k.speed += (pull - 0.12 * k.speed * Math.abs(k.speed) - 0.1 * k.speed) * dt;
+    k.speed += (pull - (feel?.drag2 ?? 0.12) * k.speed * Math.abs(k.speed) - (feel?.drag1 ?? 0.1) * k.speed) * dt;
     // a turn is a sweep stroke: stronger while a blade is in
-    const turnTarget = turn * (0.6 + 0.5 * wet) * (0.95 + Math.min(1, Math.abs(k.speed) / 2) * 0.45);
+    const turnTarget = turn * (0.6 + 0.5 * wet) * (0.95 + Math.min(1, Math.abs(k.speed) / 2) * 0.45) * (feel?.turn ?? 1);
     k.turnVel += (turnTarget - k.turnVel) * Math.min(1, dt * 3.2);
+    // (a canoe's stroke on one side swings its bow the other way; a tube turns about as it drifts)
+    if (feel) k.turnVel += (k.yawKick || 0) * dt;
+    if (k.boat === 'tube') k.turnVel += Math.sin(elapsed * 0.21 + 1.3) * Math.sin(elapsed * 0.13) * 0.12 * dt;
 
     // the current, strongest out in the middle of the river, carries the kayak along, and where it runs faster at
     // one end than the other (a bend, the edge of the channel) it turns the kayak too
@@ -5068,13 +5258,15 @@ class ThirdPersonControllerManager {
     // afloat: the middle, the bow and the stern all over open water (the Argo Cascades' channel is open; the rocks of
     // their weirs aren't, but for the chute through each)
     const open = (x, z) => (onWeirRocks(x, z) ? 0 : cascadeDepth(x, z, riverDepth(x, z)));
+    // (its bow and stern as far out as the boat is long)
+    const half = feel?.half ?? 1.55;
     const afloat = (x, z, h) => {
-      const sn = Math.sin(h) * 1.55, cs = Math.cos(h) * 1.55;
+      const sn = Math.sin(h) * half, cs = Math.cos(h) * half;
       return open(x, z) > 0.45 && open(x + sn, z + cs) > 0.2 && open(x - sn, z - cs) > 0.2;
     };
     // how far from aground: above 0 afloat; wedged on the rocks, any turn or move that doesn't make it worse is let go
     const fit = (x, z, h) => {
-      const sn = Math.sin(h) * 1.55, cs = Math.cos(h) * 1.55;
+      const sn = Math.sin(h) * half, cs = Math.cos(h) * half;
       return Math.min(open(x, z) - 0.45, open(x + sn, z + cs) - 0.2, open(x - sn, z - cs) - 0.2);
     };
     const freed = (x, z, h) => afloat(x, z, h) || fit(x, z, h) >= fit(k.position.x, k.position.z, k.heading) - 1e-3;
@@ -5171,8 +5363,9 @@ class ThirdPersonControllerManager {
     l.pv += (-38 * l.pitch - 5.5 * l.pv) * sd; l.pitch += l.pv * sd;
     l.hv += (-30 * l.heave - 5 * l.hv) * sd; l.heave += l.hv * sd;
     k.tiltPivot.position.y = Math.sin(elapsed * 1.7) * 0.015 + r * Math.sin(elapsed * 7.1) * 0.08 + lift + l.heave;
-    k.tiltPivot.rotation.z = -k.turnVel * 0.06 * Math.min(1, Math.abs(k.speed) / 2) + Math.sin(elapsed * 1.3) * 0.012 + roll * 0.03
-      + r * Math.sin(elapsed * 6.3 + 2) * 0.1;
+    // (a canoe rolls further with each stroke and rocks more on its own)
+    k.tiltPivot.rotation.z = -k.turnVel * (feel?.lean ?? 0.06) * Math.min(1, Math.abs(k.speed) / 2) + Math.sin(elapsed * 1.3) * (feel?.wobble ?? 0.012)
+      + roll * (feel?.roll ?? 0.03) + (feel ? Math.sin(elapsed * 0.83 + 0.4) * feel.wobble * 0.6 : 0) + r * Math.sin(elapsed * 6.3 + 2) * 0.1;
     k.tiltPivot.rotation.x = Math.sin(elapsed * 1.1 + 0.7) * 0.008 + k.pitch + k.wave + l.pitch + r * Math.sin(elapsed * 8.2) * 0.07;
     if (r > 0.3) rumble(0, r * 0.3, r * 0.5, 0.1);
   }
@@ -5400,4 +5593,4 @@ live.data.taxiTextures = texturesNow;
 live.accept((next, { changed }) => texturesNow === texturesBefore
   && !changed.some((name) => /\.(create\w*Entity|bindKeyboard)$/.test(name)));
 
-export { ThirdPersonControllerManager };
+export { ThirdPersonControllerManager, TRAIN_STEP_DOWN };

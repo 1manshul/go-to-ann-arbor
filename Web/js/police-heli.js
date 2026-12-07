@@ -12,6 +12,10 @@ import { groundHeight } from './terrain.js';
 // ahead of them, about 34 m up and 115 m or more down their way (where the chase camera, looking on down the road, has it in view), nose to them, as
 // long as the police are after them, as fast as they go. Once they're not, it climbs away and is gone. After dark its
 // searchlight is on them: a spot lighting the ground where they are, and a faint shaft of it down through the air.
+// When it isn't up it stands on its spot at the airport (`home`, main.js gives it it: airport.js policeSpot), rotors
+// still, for the player to take as they would the helicopters parked beside it; it goes up from there when they're
+// near enough to see it, and flies back down onto it when it's done near there. Taken (`taken`, main.js: the player's
+// own helicopter is it), it's theirs and isn't sent up.
 
 const ALT = 34; // m over the ground it holds at: low enough to be seen, where the chase camera sees it over the road ahead
 const SWAY = 10; // m it drifts from side to side across their way
@@ -20,6 +24,7 @@ const LEAD = 1.6; // s of the player's way farther ahead it keeps when they're m
 const TOP = 46; // m/s, its top speed circling a player going slowly; as fast as it takes to keep up with a fast one
 const ARRIVE = 380; // m off, where it comes in from
 const AWAY = 900; // m off, where it goes to
+const NEAR = 1400; // m from its spot the player's within for it to go up from there, and to land back on it
 
 function createPoliceHeli(scene) {
   for (const old of scene.children.filter((c) => c.name === 'PoliceHelicopter' || c.name === 'PoliceSearchlightShaft')) scene.remove(old);
@@ -78,16 +83,43 @@ function createPoliceHeli(scene) {
   scene.add(root);
 
   const pos = root.position, vel = new THREE.Vector3();
-  const state = { active: false, leaving: false, position: pos, speed: 0, heading: 0, around: 0, night: false };
+  const state = { active: false, leaving: false, position: pos, speed: 0, heading: 0, around: 0, night: false, home: null, taken: false, parked: null, lifting: false };
   const _to = new THREE.Vector3(), _light = new THREE.Vector3(), _dir = new THREE.Vector3(), _down = new THREE.Vector3(0, -1, 0);
   let clock = 0;
+
+  // standing on its spot, rotors still, or nowhere when there's none or the player has it
+  function rest() {
+    const at = state.taken ? null : state.home;
+    if (state.parked === at) return;
+    state.parked = at;
+    root.visible = !!at;
+    shaft.visible = false;
+    spot.intensity = 0;
+    if (!at) return;
+    pos.set(at.x, at.y, at.z);
+    vel.set(0, 0, 0);
+    state.heading = root.rotation.y = at.heading;
+    state.speed = 0;
+    tilt.rotation.set(0, 0, 0);
+    mainDisc.sweep.value = tailDisc.sweep.value = 0;
+    beacon.visible = false;
+    root.updateMatrixWorld(true);
+  }
 
   // `want`: the police want it up; `target` the player ({ x, z, vx, vz }), or null
   function update(dt, want, target) {
     clock += dt;
+    if (state.taken) want = false;
+    const home = state.taken ? null : state.home;
     if (want && target && (!state.active || state.leaving)) {
-      if (!state.active) {
+      if (!state.active && home && Math.hypot(home.x - target.x, home.z - target.z) < NEAR) {
+        // up off its spot, the player near enough to see it go
+        pos.set(home.x, home.y, home.z);
+        state.heading = home.heading;
+        state.lifting = true;
+      } else if (!state.active) {
         // in from a few hundred metres off, out ahead of them to one side, where they'll see it come
+        state.lifting = false;
         const sp = Math.hypot(target.vx, target.vz);
         const a = (sp > 3 ? Math.atan2(target.vx, target.vz) : Math.atan2(target.fx ?? 0, target.fz ?? 1)) + (Math.random() - 0.5) * 0.6;
         pos.set(target.x + Math.sin(a) * ARRIVE, 0, target.z + Math.cos(a) * ARRIVE);
@@ -97,9 +129,13 @@ function createPoliceHeli(scene) {
       }
       state.active = true;
       state.leaving = false;
+      state.parked = null;
       root.visible = true;
     } else if (!want && state.active) state.leaving = true;
-    if (!state.active) { shaft.visible = false; spot.intensity = 0; return; }
+    if (!state.active) { rest(); return; }
+    // done near its spot, it lands back on it
+    const homing = state.leaving && home && target && Math.hypot(home.x - target.x, home.z - target.z) < NEAR;
+    const hd = home ? Math.hypot(home.x - pos.x, home.z - pos.z) : Infinity;
 
     // where it's headed: circling the player, a little ahead of where they're going; leaving, up and away
     if (!state.leaving && target) {
@@ -114,25 +150,37 @@ function createPoliceHeli(scene) {
       // and over the roofs round where it's going and where it is, downtown (main.js gives it them: roofAt)
       const roof = Math.max(state.roofAt?.(_to.x, _to.z) ?? -Infinity, state.roofAt?.(pos.x, pos.z) ?? -Infinity);
       _to.y = Math.max(_to.y, roof + 12);
+    } else if (homing) {
+      // over its spot, coming down onto it as it comes in
+      _to.set(home.x, home.y + Math.min(40, hd * 0.35), home.z);
+      if (hd < 0.5 && pos.y - home.y < 0.3) { state.active = false; state.leaving = false; rest(); return; }
     } else {
       const ax = pos.x - (target?.x ?? pos.x), az = pos.z - (target?.z ?? pos.z), l = Math.hypot(ax, az) || 1;
       _to.set(pos.x + (ax / l) * 200, pos.y + 30, pos.z + (az / l) * 200);
-      if (!target || l > AWAY) { state.active = false; state.leaving = false; root.visible = false; shaft.visible = false; spot.intensity = 0; return; }
+      // (gone, and back on its spot, out of their sight)
+      if (!target || l > AWAY) { state.active = false; state.leaving = false; root.visible = false; shaft.visible = false; spot.intensity = 0; state.parked = null; rest(); return; }
     }
     // flown there: as fast as it takes, easing in, no faster than it flies
     _dir.subVectors(_to, pos);
     const dist = _dir.length();
-    const ps = target ? Math.hypot(target.vx, target.vz) : 0;
+    const ps = target && !homing ? Math.hypot(target.vx, target.vz) : 0;
     const top = Math.min(120, Math.max(TOP, ps * 1.3 + 12));
     const want3 = _dir.multiplyScalar(Math.min(top, dist * 0.6 + ps) / Math.max(dist, 0.001));
+    // (going up off its spot: straight up at first, away once it's clear of the apron)
+    if (state.lifting) { const up = Math.max(0, Math.min(1, (pos.y - home.y - 2) / 10)); want3.x *= up; want3.z *= up; want3.y = Math.max(want3.y, 5); }
     const k = 1 - Math.exp(-dt * 1.6);
     const ax = (want3.x - vel.x) * k, az = (want3.z - vel.z) * k;
     vel.x += ax; vel.y += (want3.y - vel.y) * k; vel.z += az;
     pos.addScaledVector(vel, dt);
-    pos.y = Math.max(pos.y, groundHeight(pos.x, pos.z) + 14, (state.roofAt?.(pos.x, pos.z) ?? -Infinity) + 4);
+    // (kept up off the ground and roofs, but going up off its spot and landing on it)
+    const low = (state.lifting && home) || (homing && hd < 80);
+    if (state.lifting && (!home || pos.y > groundHeight(pos.x, pos.z) + 14)) state.lifting = false;
+    if (!low) pos.y = Math.max(pos.y, groundHeight(pos.x, pos.z) + 14, (state.roofAt?.(pos.x, pos.z) ?? -Infinity) + 4);
+    else if (home) pos.y = Math.max(pos.y, home.y);
     state.speed = Math.hypot(vel.x, vel.z);
     // nose to the player while it circles, along its way when it's going somewhere fast
-    const look = state.leaving || !target || state.speed > 20 ? Math.atan2(vel.x, vel.z) : Math.atan2(target.x - pos.x, target.z - pos.z);
+    const look = homing && hd < 30 ? home.heading : state.lifting ? state.heading
+      : state.leaving || !target || state.speed > 20 ? Math.atan2(vel.x, vel.z) : Math.atan2(target.x - pos.x, target.z - pos.z);
     let dh = look - state.heading;
     dh -= Math.round(dh / (Math.PI * 2)) * Math.PI * 2;
     state.heading += dh * (1 - Math.exp(-dt * 1.5));
@@ -174,9 +222,18 @@ function createPoliceHeli(scene) {
 
   return Object.assign(state, {
     update,
+    // (on its spot, or not, as `home` and `taken` are now: main.js sets them)
+    rest: () => { if (!state.active) rest(); },
     setNight(on) { state.night = on; },
     // gone at once, not flown away (the game put back to its start, main.js resetGame)
-    reset() { state.active = false; state.leaving = false; root.visible = false; shaft.visible = false; spot.intensity = 0; vel.set(0, 0, 0); },
+    reset() { state.active = false; state.leaving = false; state.lifting = false; root.visible = false; shaft.visible = false; spot.intensity = 0; vel.set(0, 0, 0); state.parked = null; rest(); },
+    // standing on its spot within `reach` of (x, z), for the player to take: { x, z, heading, d }, or null
+    nearest(x, z, reach) {
+      const at = !state.active && state.parked;
+      if (!at) return null;
+      const d = Math.hypot(at.x - x, at.z - z);
+      return d < reach ? { x: at.x, z: at.z, heading: at.heading, d } : null;
+    },
     // how far it is from (x, z) across the ground, or Infinity when it isn't up
     distanceTo: (x, z) => (state.active && !state.leaving ? Math.hypot(pos.x - x, pos.z - z) : Infinity)
   });

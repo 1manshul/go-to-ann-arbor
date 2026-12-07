@@ -742,8 +742,9 @@ class CameraSystem {
           fwdOffset = 1.65;
           eyeY = 1.65;
         } else if (entity.type === 'kayak') {
-          fwdOffset = entity.boat === 'motorboat' ? -0.25 : -0.05;
-          eyeY = entity.boat === 'motorboat' ? 1.36 : 0.98;
+          // (a canoe's paddler sits at its stern, a rowboat's rower faces back: the eye just behind their head)
+          fwdOffset = entity.pov ? entity.pov.z : entity.boat === 'motorboat' ? -0.25 : -0.05;
+          eyeY = entity.pov ? entity.pov.y : entity.boat === 'motorboat' ? 1.36 : 0.98;
         }
 
         desiredPos.set(

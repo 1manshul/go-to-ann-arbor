@@ -66,6 +66,10 @@ const BUS_SPEC = {
   rearDoor: [-2.06, -1.02]
 };
 
+// Lamp: a bus the player drives (special-vehicles.js) as a car's look, { kind: 'bus', hex }: its colour says whose it is,
+// the city's white or the University's Michigan blue (the livery createLoftedBusMaterial paints, by busState.w)
+const BUS_PAINT = { city: 0xf1f3f5, um: 0x0f2f6b };
+
 // Windshield & header rake at the nose (plus slight plan-view bow and upper-rear cap taper)
 function busRake(y, z, x = 0) {
   const s = BUS_SPEC;
@@ -664,6 +668,7 @@ function createLoftedBusMaterial() {
 
 export {
   BUS_SPEC,
+  BUS_PAINT,
   buildLoftedBusBodyGeometry,
   buildBusSignGeometry,
   buildBusWheelGeo,

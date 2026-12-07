@@ -15,6 +15,8 @@ import { BRIDGE_ART, bridgeArt, clearanceMetres } from './rail-bridge-art.js';
 // Street station; an Ann Arbor Railroad freight (two engines, boxcars and hoppers) and a short Great Lakes Central one
 // each coming up its line on a few runs a day, switching at the far end and going back. Each sounds its horn for every
 // grade crossing ahead and the crossings' bells ring while their lamps flash (rail-sounds.js, audio-system.js).
+// (Lamp) Any of them standing or creeping can be taken from beside its locomotive's cab and driven along its own line
+// (result.drive; controllers.js driveTrain), off its timetable while it's the player's.
 
 const GAUGE = 1.435, TIE_STEP = 1.2, TOP = 0.42; // top of the rails above the ground
 
@@ -327,14 +329,25 @@ const RUN_WINDOW = 420;
 // there for `dwell` seconds (its engines running round the cars), and goes back out the way it came. `days` Monday
 // first. The city's 2019-20 quiet-zone study counted about one Ann Arbor Railroad round trip a day, often at night;
 // here a late-night turn every day and a late-morning one on weekdays.
+// `drive`: how it goes when the player drives it (driveTrain, below): its top speed (m/s), the most its engines can
+// pull it up by at a crawl (m/s², what the rails' grip and the couplers allow), their power over its weight (W/kg, so
+// the pull falls away as it gathers speed), and its service and emergency braking (m/s²)
 const TRAINS = {
-  // the Wolverine top-and-tail, a Charger at each end (the tail one turned round)
-  'Michigan Subdivision': { cars: ['charger', 'coach', 'coach', 'coach', 'coach', 'charger:rev'], speed: 22, wait: 25, horn: true, timetable: true },
+  // the Wolverine top-and-tail, a Charger at each end (the tail one turned round): about 440 t on two 3.2 MW engines,
+  // up to 79 mph on the line through town
+  'Michigan Subdivision': { cars: ['charger', 'coach', 'coach', 'coach', 'coach', 'charger:rev'], speed: 22, wait: 25, horn: true, timetable: true,
+    label: 'passenger train', drive: { top: 35, pull: 0.5, power: 14, brake: 0.9, emergency: 1.4 } },
+  // about 1,100 t behind two 1.5 MW diesels, 30 mph at most
   'Ann Arbor Railroad': { cars: ['diesel', 'diesel', 'boxcar', 'hopper', 'hopper', 'boxcar:0x2f5d3a', 'tank', 'tank', 'hopper:0x6b5a3a', 'boxcar', 'hopper', 'boxcar:0x3a4f6b'], speed: 11, horn: true,
-    from: 'south', runs: [{ arr: 11 * 3600 + 20 * 60, dwell: 1500, days: '1111100' }, { arr: 23 * 3600 + 40 * 60, dwell: 1800, days: '1111111' }] },
+    from: 'south', runs: [{ arr: 11 * 3600 + 20 * 60, dwell: 1500, days: '1111100' }, { arr: 23 * 3600 + 40 * 60, dwell: 1800, days: '1111111' }],
+    label: 'freight train', drive: { top: 13.5, pull: 0.3, power: 2.8, brake: 0.35, emergency: 0.6 } },
+  // about 250 t behind one, 25 mph at most
   'Great Lakes Central Railroad': { cars: ['diesel', 'boxcar', 'tank'], speed: 6, horn: true,
-    from: 'north', runs: [{ arr: 14 * 3600 + 30 * 60, dwell: 1200, days: '1111100' }] }
+    from: 'north', runs: [{ arr: 14 * 3600 + 30 * 60, dwell: 1200, days: '1111100' }],
+    label: 'short freight', drive: { top: 11, pull: 0.38, power: 6, brake: 0.45, emergency: 0.75 } }
 };
+// how far back from the nose its cab's driving seat is, for the locomotives (and where they're climbed into from)
+const CAB_BACK = { charger: 2.2, diesel: 4.3 };
 
 // (Lamp) A railway's bridge over a street stands on embankments, grass and brush behind its abutments as the real ones
 // are (the Ann Arbor Railroad over W Washington, W Huron, Miller and Felch); the town's ground layers there were a
@@ -824,10 +837,12 @@ function buildRailways(group, crossings = [], wolverine = null) {
       mesh.castShadow = true;
       mesh.matrixAutoUpdate = true;
       trainsGroup.add(mesh);
-      return { mesh, L };
+      const kind = c.split(':')[0];
+      return { mesh, L, kind, cab: CAB_BACK[kind] };
     });
     const length = cars.reduce((s, c) => s + c.L + 1, 0);
-    const train = { name, path, cars, length, speed: spec.speed, wait: spec.wait, horn: spec.horn,
+    const train = { name, path, cars, length, speed: spec.speed, wait: spec.wait, horn: spec.horn, label: spec.label, drive: spec.drive,
+      order: cars.slice(), pushPull: !spec.runs,
       s: Math.min(path.length - 1, length + (path.length - length) * 0.3), dir: 1, v: 0, waiting: 0, sinceHorn: 999 };
     // (a train on a timetable or runs starts off the line, out of sight, until its first update places it)
     if ((spec.timetable && wolverine?.trips?.length) || spec.runs) { train.s = -1e9; train.hidden = true; }
@@ -1008,13 +1023,187 @@ function buildRailways(group, crossings = [], wolverine = null) {
     console.log(`[rail] horn: ${t.name} ${kind === 'crossing' ? 'long-long-short-long' : 'long'} for the crossing at (${first.x.toFixed(0)}, ${first.z.toFixed(0)}), ${coming[0].eta.toFixed(1)} s ahead at ${(t.v * 2.237).toFixed(0)} mph${n > 1 ? `, held ${hold.toFixed(1)} s through ${n} crossings` : ''}`);
   };
 
+  // (Lamp) A train the player drives (controllers.js boardTrain, driveTrain): off its timetable or runs while it's
+  // theirs, along its own line and nowhere else. `driven` while it's the player's (standing where they climbed down
+  // too: it waits there for them, as their car would); `standing` once they've taken something else, left where it
+  // stood until they're well away from it (STAND_AWAY), and then back on its timetable as the clock has it.
+  const STAND_AWAY = 600, G = 9.81, CREEP = 3;
+  const tail = (t) => t.s - t.dir * (t.length - 1);
+  // the locomotive at the head (`cars[0]`), or one at the tail it could be driven from: a push-pull train's (the
+  // passenger train's turned-round one at its back)
+  const cabAt = (t, back, out) => {
+    const c = back ? t.cars[t.cars.length - 1] : t.cars[0];
+    if (!c.cab || !c.mesh.visible) return null;
+    return sample(t.path, back ? tail(t) + t.dir * c.cab : t.s - t.dir * c.cab, out);
+  };
+  // The cab nearest (x, z) within `reach` of the train's side, of a train standing or creeping (under CREEP) that no
+  // one is driving: { t, back, x, z, d }, `back` its tail's locomotive
+  const cabPoint = {};
+  result.nearestCab = (x, z, y, reach) => {
+    let best = null;
+    for (const t of result.trains) {
+      if (t.hidden || t.driven || Math.abs(t.v) > CREEP) continue;
+      for (const back of t.pushPull ? [false, true] : [false]) {
+        const at = cabAt(t, back, cabPoint);
+        if (!at || Math.abs(at.y + TOP - y) > 3) continue;
+        const d = Math.max(0, Math.hypot(at.x - x, at.z - z) - 1.55);
+        if (d < reach && (!best || d < best.d)) best = { t, back, x: at.x, z: at.z, d };
+      }
+    }
+    return best;
+  };
+  // Taken (from its head's cab, or `back` from its tail's, which then leads): off the timetable, its speed kept
+  result.take = (t, back = false) => {
+    if (back && t.pushPull) { t.s = tail(t); t.dir = -t.dir; t.cars.reverse(); t.v = -t.v; }
+    t.driven = true;
+    t.standing = false;
+    t.hidden = false;
+    t.waiting = 0;
+    t.held = 2;
+    t.blown.clear();
+    place(t);
+    log(`[rail] the player took the ${t.label} at ${t.s.toFixed(0)} m along its line, going ${(Math.abs(t.v) * 2.237).toFixed(0)} mph`);
+  };
+  // Put back as a reload found it (controllers.js resumeTrain): its head at `s` going `dir`, a push-pull train's cars
+  // the other way round if `flipped`; null for a train this line doesn't have
+  result.restore = (name, s, dir, flipped) => {
+    const t = result.trains.find((k) => k.name === name);
+    if (!t || !Number.isFinite(s) || !(dir === 1 || dir === -1)) return null;
+    t.cars = t.order.slice();
+    if (t.pushPull && flipped) t.cars.reverse();
+    t.dir = dir;
+    t.turned = !t.pushPull && dir < 0;
+    t.s = Math.max(0, Math.min(t.path.length, s));
+    t.v = 0;
+    t.stopKey = null;
+    t.hidden = false;
+    place(t);
+    sample(t.path, t.s, t.hornAt); t.hornAt.y += 4;
+    return t;
+  };
+  result.flipped = (t) => t.cars[0] !== t.order[0];
+  result.release = (t, stand = true) => {
+    t.driven = false;
+    t.v = 0;
+    t.waiting = 1;
+    t.standing = stand;
+    if (stand) log(`[rail] the ${t.label} left standing at ${t.s.toFixed(0)} m along its line`);
+  };
+  // a new game: every train back on its timetable
+  result.home = () => { for (const t of result.trains) { t.driven = false; t.standing = false; t.v = 0; t.stopKey = null; } };
+  // Where its driver sits: the lead cab, its seat's height, and the way the train's head points (a heading as the
+  // car's: x by its sine, z by its cosine)
+  const behind = {};
+  result.cab = (t, out) => {
+    if (!cabAt(t, false, out)) sample(t.path, t.s, out);
+    sample(t.path, t.s - t.dir * 8, behind);
+    const hx = out.x - behind.x, hz = out.z - behind.z;
+    // (the head and the seat a hair apart: the line at its head instead)
+    if (hx * hx + hz * hz > 1e-4) out.heading = Math.atan2(hx, hz);
+    out.y += TOP;
+    return out;
+  };
+  // Another train's car at (x, y, z), within `pad` of its body
+  const struck = (me, x, y, z, pad) => {
+    for (const o of result.trains) {
+      if (o === me || o.hidden) continue;
+      for (const c of o.cars) {
+        const m = c.mesh;
+        if (!m.visible) continue;
+        const dx = x - m.position.x, dz = z - m.position.z;
+        if (dx * dx + dz * dz > (c.L / 2 + 3) ** 2 || Math.abs(y - m.position.y) > 4) continue;
+        const ts = Math.sin(m.rotation.y), tc = Math.cos(m.rotation.y);
+        if (Math.abs(dx * tc - dz * ts) < 1.55 + pad && Math.abs(dx * ts + dz * tc) < c.L / 2 + pad) return o;
+      }
+    }
+    return null;
+  };
+  // One step of driving it: `power` 0..1 the throttle (ahead, or backing up once stopped), `brake` 0..1 the train's
+  // brakes (backing up from a stop), `emergency` all of them at once. Heavy, as a train is: its engines' pull limited
+  // by the rails' grip at a crawl and by their power after that, the line's grade holding it back up a bank and
+  // running it on down one, rolling and air resistance, and brakes that take a long way to stop it. Stopped dead by
+  // the end of its line (where the track leaves the town) and by another train's cars in its way, never off the
+  // rails: what it hit at is returned (m/s, 0 for nothing). Backing up is slow, at most 5 m/s.
+  const end0 = {}, end1 = {};
+  result.drive = (t, dt, power, brake, emergency) => {
+    const D = t.drive;
+    t.held = 2;
+    let v = t.v;
+    // the line's grade under it, rising the way its head points
+    sample(t.path, t.s - t.dir * 12, end0); sample(t.path, t.s + t.dir * 8, end1);
+    const grade = (end1.y - end0.y) / 20;
+    // the throttle ahead (rolling ahead or stopped), the brake key backing it up from a stop
+    const pull = power > 0 && v >= -0.1 && !emergency && v < D.top ? power * Math.min(D.pull, D.power / Math.max(1, v)) : 0;
+    const reverse = brake > 0 && power <= 0 && v <= 0.1 && !emergency && v > -5 ? -brake * D.pull * 0.6 : 0;
+    v += (pull + reverse - G * grade) * dt;
+    // the brakes (and rolling and air resistance) only ever slow it, never send it back
+    const braking = emergency ? D.emergency : v > 0.1 && brake > 0 ? brake * D.brake : v < -0.1 && power > 0 ? power * D.brake : 0;
+    const slow = (braking + 0.012 + 0.00006 * v * v) * dt;
+    v = Math.abs(v) <= slow ? 0 : v - Math.sign(v) * slow;
+    // standing on its brakes with nothing held: it stays put, on a grade too
+    if (Math.abs(v) < 0.05 && !pull && !reverse) v = 0;
+    const was = t.s, P = t.path.length, L = t.length - 1;
+    let s = was + t.dir * v * dt, bump = 0;
+    // the ends of its line: its head and its tail both stay on it
+    const lo = Math.min(t.dir > 0 ? L : 0, was), hi = Math.max(t.dir > 0 ? P : P - L, was);
+    if (s < lo || s > hi) { s = Math.max(lo, Math.min(hi, s)); bump = Math.abs(v); v = 0; }
+    // another train's cars just past the end it's going toward
+    if (v !== 0) {
+      sample(t.path, v > 0 ? s + t.dir * 0.6 : s - t.dir * (L + 0.6), end0);
+      const other = struck(t, end0.x, end0.y + TOP + 1.5, end0.z, 0.3);
+      if (other) {
+        // (not each nudge against it as the throttle's held)
+        if (Math.abs(v) > 0.5) log(`[rail] the ${t.label} ran into the ${other.label} at ${(Math.abs(v) * 2.237).toFixed(0)} mph`);
+        bump = Math.abs(v); v = 0; s = was;
+      }
+    }
+    t.s = s;
+    t.v = v;
+    t.waiting = v === 0 ? 1 : 0;
+    place(t);
+    sample(t.path, t.s, t.hornAt); t.hornAt.y += 4;
+    return bump;
+  };
+  // A train the player isn't at the controls of any more (switched to something else on the move): it brakes to a
+  // stop on its own, where its line or another train lets it
+  const runOn = (t, dt) => {
+    if (t.v === 0) return;
+    const slow = t.drive.brake * dt, was = t.s, P = t.path.length, L = t.length - 1;
+    t.v = Math.abs(t.v) <= slow ? 0 : t.v - Math.sign(t.v) * slow;
+    t.s = Math.max(Math.min(t.dir > 0 ? L : 0, was), Math.min(Math.max(t.dir > 0 ? P : P - L, was), t.s + t.dir * t.v * dt));
+    sample(t.path, t.v >= 0 ? t.s + t.dir * 0.6 : tail(t) - t.dir * 0.6, end0);
+    if (struck(t, end0.x, end0.y + TOP + 1.5, end0.z, 0.3)) { t.s = was; t.v = 0; }
+    t.waiting = t.v === 0 ? 1 : 0;
+    place(t);
+  };
+  // a train on its timetable that would run into one the player has (its head or its tail in that one's cars): held
+  // where it was, stopped, until the way is clear
+  const blocked = (t) => {
+    for (const end of [t.s, tail(t)]) {
+      sample(t.path, end, end1);
+      const o = struck(t, end1.x, end1.y + TOP + 1.5, end1.z, 0.5);
+      if (o && (o.driven || o.standing)) return true;
+    }
+    return false;
+  };
+
   // Each frame: every train where its timetable or runs put it (a train with no timetable runs back and forth: it
   // accelerates toward the line speed, slows to a stop at the end of the line, waits, and goes back); its horn for the
-  // crossings ahead; the gates; and the crossing bells (`onBells` gets the crossings, each `on` while its lamps flash)
-  result.update = (dt, onHorn, onBells) => {
+  // crossings ahead; the gates; and the crossing bells (`onBells` gets the crossings, each `on` while its lamps flash).
+  // (`near`: where the player is, for a train they left standing: STAND_AWAY)
+  result.update = (dt, onHorn, onBells, near = null) => {
     clock += dt;
+    const theirs = result.trains.some((t) => t.driven || t.standing);
     result.trains.forEach((t, k) => {
-      if (t.timetable) runTimetable(t, dt, onHorn);
+      if (t.standing && near && Math.hypot(near.x - t.hornAt.x, near.z - t.hornAt.z) > STAND_AWAY) {
+        t.standing = false;
+        t.stopKey = null;
+        log(`[rail] the ${t.label} left standing is back on its timetable`);
+      }
+      const was = t.s;
+      // the player's: driven (result.drive), or braking to a stop on its own once nobody is
+      if (t.driven || t.standing) { if (t.driven && --t.held <= 0) runOn(t, dt); }
+      else if (t.timetable) runTimetable(t, dt, onHorn);
       else if (t.runs) runFreight(t, dt, onHorn);
       else if (t.waiting > 0) {
         t.waiting -= dt;
@@ -1033,8 +1222,15 @@ function buildRailways(group, crossings = [], wolverine = null) {
         if (left < 2.5 && t.v < 0.3) { t.v = 0; t.waiting = t.wait; t.s = t.dir > 0 ? t.path.length : 0; }
         place(t);
       }
+      if (theirs && !t.driven && !t.standing && !t.hidden && was > -100 && blocked(t)) {
+        t.s = was;
+        t.v = 0;
+        t.waiting = 1;
+        place(t);
+      }
       if (!t.hidden) { sample(t.path, t.s, t.hornAt); t.hornAt.y += 4; }
-      hornAhead(t, k, onHorn);
+      // (one the player drives sounds its horn when they do)
+      if (!t.driven) hornAhead(t, k, onHorn);
     });
     gates.update(dt);
     if (onBells && result.crossings.length) onBells(result.crossings);

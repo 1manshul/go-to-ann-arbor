@@ -5,6 +5,8 @@
 // Their way down is traced once from the river's flow (terrain.js's riverFlow, the cascades' channel and chutes in
 // cascades.js), kept off the banks; each keeps to a lane of its own across it. Hulls, paddles and tubes are drawn as
 // one instanced mesh each, and the people in them are posed like the player's paddler (pedestrians.js) while near.
+// The player can take one over (F within reach, from the bank, the shallows or their own boat alongside): its
+// kayaker or tuber climbs out, and is off the river while the player has their boat.
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { riverFlow, riverDepth, waterLevel } from './terrain.js';
@@ -152,7 +154,7 @@ function paddleGeometry() {
 function buildRiverPeople(group) {
   const way = traceWay();
   const length = way.length ? way.at(-1).s : 0;
-  if (length < 100) return { update() {}, count: 0, length };
+  if (length < 100) return { update() {}, count: 0, length, nearest: () => null, take: () => null, release() {}, taken: -1 };
 
   let seed = 7310; // the same people every time
   const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
@@ -184,7 +186,8 @@ function buildRiverPeople(group) {
     // two kayaks and a tube near the top of the channel, where the player's kayak starts; the rest down the run
     const s = [20, 75][i] ?? (i === KAYAKS ? 110 : 140 + rand() * (Math.min(length, RUN) - 160));
     people.push({
-      kayak, slot: kayak ? i : i - KAYAKS, s, at: 0,
+      kayak, slot: kayak ? i : i - KAYAKS, s, at: 0, taken: false,
+      hex: kayak ? HULL_COLORS[i % HULL_COLORS.length] : TUBE_COLORS[(i - KAYAKS) % TUBE_COLORS.length],
       lane: (rand() - 0.5) * 1.4, phase: rand() * 100,
       // (a tube drifts at the Huron's own half a metre a second, controllers.js KAYAK_CURRENT; a kayak paddles on)
       speed: kayak ? 1.5 + rand() * 0.7 : 0.45 + rand() * 0.2,
@@ -193,8 +196,8 @@ function buildRiverPeople(group) {
       root: new THREE.Object3D(),
       hands: [new THREE.Vector3(), new THREE.Vector3()], twist: 0, posedAt: -Infinity
     });
-    if (kayak) hulls.setColorAt(i, color.setHex(HULL_COLORS[i % HULL_COLORS.length]));
-    else tubes.setColorAt(i - KAYAKS, color.setHex(TUBE_COLORS[(i - KAYAKS) % TUBE_COLORS.length]));
+    if (kayak) hulls.setColorAt(i, color.setHex(people[i].hex));
+    else tubes.setColorAt(i - KAYAKS, color.setHex(people[i].hex));
   }
 
   const m = new THREE.Matrix4(), local = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
@@ -248,7 +251,8 @@ function buildRiverPeople(group) {
     lastGlow = glow;
     for (const p of people) {
       // (as the game opens, they're as the hour has them at once)
-      const want = day && (p.kayak ? kayakSeason : tubeSeason);
+      // (not the one the player has taken over)
+      const want = !p.taken && day && (p.kayak ? kayakSeason : tubeSeason);
       if (p.out !== want && (frame <= 1 || jumped || away(p.x, p.z) > OUT_OF_SIGHT)) p.out = want;
       if (!p.out) {
         if (p.kayak) { hulls.setMatrixAt(p.slot, none); cockpits.setMatrixAt(p.slot, none); paddles.setMatrixAt(p.slot, none); }
@@ -362,7 +366,7 @@ function buildRiverPeople(group) {
   const push = { x: 0, z: 0, struck: 0 };
   function collide(x, z, heading, kind, speed = 0) {
     push.x = push.z = 0; push.struck = 0;
-    const kayak = kind !== 'paddleboat';
+    const kayak = kind !== 'paddleboat' && kind !== 'tube';
     for (const p of people) {
       if (!p.out || p.heading === null || Math.abs(p.x - x) > 5 || Math.abs(p.z - z) > 5) continue;
       // (a pedal boat is wider and shorter than a kayak: near enough a tube)
@@ -377,9 +381,48 @@ function buildRiverPeople(group) {
     return push.x || push.z ? push : null;
   }
 
+  // a kayak or a tube within `reach` of (x, z), measured to its hull (a tube's rim), or null
+  function nearest(x, z, reach) {
+    let best = null;
+    for (let i = 0; i < people.length; i++) {
+      const p = people[i];
+      if (!p.out || p.taken || p.heading === null || Math.abs(p.x - x) > reach + 3 || Math.abs(p.z - z) > reach + 3) continue;
+      const sx = Math.sin(p.heading), sz = Math.cos(p.heading), dx = x - p.x, dz = z - p.z;
+      const along = p.kayak ? Math.max(-1.6, Math.min(1.6, dx * sx + dz * sz)) : 0;
+      const d = Math.max(0, Math.hypot(dx - sx * along, dz - sz * along) - (p.kayak ? 0.3 : 0.65));
+      if (d < reach && (!best || d < best.d)) best = { i, kind: p.kayak ? 'kayak' : 'tube', x: p.x, z: p.z, d };
+    }
+    return best;
+  }
+  // takes it over: its kayaker or tuber gone from the river (and the one taken before back on it, put in again at the
+  // top once out of sight), saying where the player's boat goes, how it faces and its colour
+  let taken = -1;
+  function take(i) {
+    const p = people[i];
+    if (!p) return null;
+    if (taken !== i) release();
+    taken = i;
+    const at = { kind: p.kayak ? 'kayak' : 'tube', x: p.x, y: p.y, z: p.z, heading: (p.heading ?? 0) + (p.kayak ? 0 : p.spin), hex: p.hex };
+    p.taken = true;
+    p.out = false;
+    if (p.kayak) { hulls.setMatrixAt(p.slot, none); cockpits.setMatrixAt(p.slot, none); paddles.setMatrixAt(p.slot, none); }
+    else tubes.setMatrixAt(p.slot, none);
+    for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true;
+    return at;
+  }
+  function release() {
+    const p = people[taken];
+    taken = -1;
+    if (!p) return;
+    // back in at the top, but only once that's out of sight
+    p.taken = false;
+    p.s = rand() * 12; p.at = 0; p.heading = null; p.ox = p.oz = 0;
+    p.x = way[0].x; p.z = way[0].z;
+  }
+
   console.log(`[river] ${KAYAKS} kayakers and ${TUBES} tubers on a ${Math.round(Math.min(length, RUN))} m run from the cascades`);
   // where each one is, for the river's birds to keep clear of (animals.js)
-  return { update, collide, count: people.length, length, people };
+  return { update, collide, nearest, take, release, get taken() { return taken; }, count: people.length, length, people };
 }
 
 export { buildRiverPeople, kayakGeometry, paddleGeometry };

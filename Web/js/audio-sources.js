@@ -208,11 +208,12 @@ class CityAudioSources {
         // Inactive bicycles stop updating and are silent, even if their stored speed is left over from riding.
         const motorboat = entity.type === 'kayak' && entity.boat === 'motorboat';
         if ((entity.type === 'kayak' && !(motorboat && player)) || (!player && (entity.type === 'cyclist' || entity.type === 'car'))) continue;
-        // a truck or excavator from the road work (or the airport's airstairs truck) has a heavy diesel
+        // a truck or excavator from the road work (or the airport's airstairs truck) has a heavy diesel, and so has a
+        // train's locomotive, its revs by the throttle's notch, not its speed (a diesel-electric's engine turns a generator)
         // the player's own car by the kind they're in
         // (the sport bike an inline four of its own, not the twin of the other motorbikes)
         const sportbike = entity === this.controllers.entities.car && this.controllers.carLook?.kind === 'sportbike';
-        const kind = entity.type === 'car' ? (entity.bike ? (entity.quiet ? 'cyclist' : sportbike ? 'inline4' : 'moto') : entity.machine || entity.rig === 'semi' ? 'truck'
+        const kind = entity.type === 'car' ? (entity.bike ? (entity.quiet ? 'cyclist' : sportbike ? 'inline4' : 'moto') : entity.machine || entity.rig === 'semi' || entity.train ? 'truck'
           : ownCarVoice(entity === this.controllers.entities.car ? this.controllers.carLook?.kind : null)) : motorboat ? 'moto' : entity.type;
         const helicopter = kind === 'helicopter';
         const verticalSpeed = player && helicopter ? helicopterVerticalSpeed(entity) : 0;
@@ -220,7 +221,7 @@ class CityAudioSources {
         const gain = player ? 1 : helicopter ? 0.22 : 0.5;
         const range = helicopter ? (player ? 500 : 200) : 160;
         // a motorbike is a voice of its own (the sound of a car the player had doesn't carry over)
-        this.motor(entity.bike ? entity.chassisPivot ?? entity : entity, kind, x, y + (helicopter ? 2.66 : 0.7), z, player ? motorboat ? entity.speed * 0.4 : Math.max(entity.speed, entity.spinSpeed || 0) : 0, load, entity.heading,
+        this.motor(entity.bike ? entity.chassisPivot ?? entity : entity, kind, x, y + (helicopter ? 2.66 : 0.7), z, player ? motorboat ? entity.speed * 0.4 : entity.train ? 1.5 + 7 * load : Math.max(entity.speed, entity.spinSpeed || 0) : 0, load, entity.heading,
           false, player, seedAt(i), false, gain, range, verticalSpeed);
         // the player's cruiser or ambulance with its siren on (main.js toggleSiren): first of the sirens, never dropped
         // for traffic's; softer than a passing cruiser's from the follow view, softer still from inside

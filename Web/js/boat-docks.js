@@ -32,8 +32,9 @@ function rampGeometry() {
   return mergeGeometries(parts.map(flat));
 }
 
-// the boats tied up: a hull along local z, its waterline at 0, scaled from a unit shape
-function hullShape(L, B, H, open) {
+// the boats tied up: a hull along local z, its waterline at 0, scaled from a unit shape (`around`, `down`: how finely,
+// finer for the player's own, controllers.js dressBoat)
+function hullShape(L, B, H, open, around = 18, down = 6) {
   const shape = (geo, height, lift) => {
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
@@ -42,25 +43,35 @@ function hullShape(L, B, H, open) {
     }
     return geo;
   };
-  const parts = [shape(new THREE.SphereGeometry(1, 18, 6, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), H, H * 0.55)];
-  if (!open) parts.push(shape(new THREE.SphereGeometry(1, 18, 4, 0, Math.PI * 2, 0, Math.PI / 2), 0.1, H * 0.55));
+  const parts = [shape(new THREE.SphereGeometry(1, around, down, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), H, H * 0.55)];
+  if (!open) parts.push(shape(new THREE.SphereGeometry(1, around, 4, 0, Math.PI * 2, 0, Math.PI / 2), 0.1, H * 0.55));
   const g = mergeGeometries(parts.map(flat));
   g.computeVertexNormals();
   return g;
 }
-// the open boats' insides: thwarts or bench seats across them, a little under the gunwale
-function seatsGeometry(L, B, H, n) {
+// the open boats' insides: thwarts or bench seats across them, a little under the gunwale (`benches`: broad seats,
+// a rowboat's, its rower on the middle one)
+function seatsGeometry(L, B, H, n, benches = n <= 2) {
   const parts = [];
   for (let k = 0; k < n; k++) {
     const z = -L * 0.55 + (k / Math.max(1, n - 1)) * L * 1.1, t = Math.abs(z / L);
-    parts.push(new THREE.BoxGeometry(B * 2 * (1 - 0.6 * t * t) * 0.92, 0.035, n > 2 ? 0.07 : 0.26).translate(0, H * 0.4, z));
+    parts.push(new THREE.BoxGeometry(B * 2 * (1 - 0.6 * t * t) * 0.92, 0.035, benches ? 0.26 : 0.07).translate(0, H * 0.4, z));
   }
   return mergeGeometries(parts.map(flat));
+}
+// the rail round an open boat's top edge (as hullShape shapes it), a little round wooden strip
+function gunwaleGeometry(L, B, H, r = 0.022) {
+  const pts = [];
+  for (let i = 0; i < 72; i++) {
+    const a = (i / 72) * Math.PI * 2, t = Math.abs(Math.sin(a));
+    pts.push(new THREE.Vector3(-Math.cos(a) * B * (1 - 0.6 * t * t), H * 0.55 + 0.08 * t ** 3, Math.sin(a) * L));
+  }
+  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 144, r, 6, true);
 }
 const BOATS = {
   kayak: { L: 1.8, B: 0.32, H: 0.2, open: false, seats: 0 },
   canoe: { L: 2.4, B: 0.42, H: 0.34, open: true, seats: 3 },
-  rowboat: { L: 1.9, B: 0.7, H: 0.42, open: true, seats: 2 }
+  rowboat: { L: 1.9, B: 0.7, H: 0.42, open: true, seats: 3, benches: true }
 };
 
 function createBoatDocks(group, data) {
@@ -154,7 +165,7 @@ function createBoatDocks(group, data) {
   const boatMeshes = {};
   for (const [kind, b] of Object.entries(BOATS)) {
     boatMeshes[kind] = [inst(hullShape(b.L, b.B, b.H, b.open), hullMat, boats[kind], 300, true)];
-    if (b.seats) boatMeshes[kind].push(inst(seatsGeometry(b.L, b.B, b.H, b.seats), seatMat, boats[kind], 160));
+    if (b.seats) boatMeshes[kind].push(inst(seatsGeometry(b.L, b.B, b.H, b.seats, b.benches), seatMat, boats[kind], 160));
   }
   // a boat taken off its dock is gone from its spot until it's put back
   let taken = -1;
@@ -252,14 +263,15 @@ function createBoatDocks(group, data) {
       }
       return best;
     },
-    // takes it off the dock (and puts back the one taken before), saying where the player's boat goes and how it faces
+    // takes it off the dock (and puts back the one taken before), saying where the player's boat goes, how it faces
+    // and its colour
     take(i) {
       const m = moored[i];
       if (!m) return null;
       if (taken >= 0) show(taken, true);
       taken = i;
       show(i, false);
-      return { kind: m.kind, x: m.x, y: m.boat.y + 0.04, z: m.z, heading: m.boat.yaw };
+      return { kind: m.kind, x: m.x, y: m.boat.y + 0.04, z: m.z, heading: m.boat.yaw, hex: m.boat.color };
     },
     release() { if (taken >= 0) show(taken, true); taken = -1; },
     get taken() { return taken; }
@@ -274,4 +286,4 @@ async function buildBoatDocks(group) {
   return createBoatDocks(group, data);
 }
 
-export { buildBoatDocks };
+export { buildBoatDocks, BOATS, hullShape, seatsGeometry, gunwaleGeometry };

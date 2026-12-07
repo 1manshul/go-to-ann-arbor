@@ -14,10 +14,11 @@ import {
 // Assets/Tools/build-airport.py): the paved runway 6/24 with its threshold bars, numbers' blocks and centerline, the
 // mown grass strip 12/30, the taxiways with their yellow lines, the aprons, the T-hangars and the FBO, windsocks, and
 // three helicopters parked in a row on the apron by the FBO, seven high-wing planes tied down on two aprons, rolling
-// airstairs to run up and jump off (`stairTop`, controllers.js rampTop), fuel trucks, baggage tugs and cones. Inside
-// its fence the player may walk and drive (`onAirfield`, controllers.js), and on foot beside a parked helicopter or
-// plane, F takes it (`nearest`, `take`: its spot stands empty while it's the player's; `dress` makes the player's
-// flying machine that kind, and controllers.js updatePlane flies a plane).
+// airstairs to run up and jump off (`stairTop`, controllers.js rampTop), a fuel truck, baggage tugs towing their carts
+// and cones. Inside its fence the player may walk and drive (`onAirfield`, controllers.js), and on foot beside a parked
+// helicopter or plane, F takes it (`nearest`, `take`: its spot stands empty while it's the player's; `dress` makes the
+// player's flying machine that kind, and controllers.js updatePlane flies a plane); beside the airstairs, the fuel truck
+// or a tug, F drives it away (`nearestGround`, `takeGround`), and it stands where it's left (`leaveGround`).
 
 // Every part merged the same way: non-indexed, with only position, normal and uv; null when nothing merges, so a
 // failed merge is never drawn
@@ -223,7 +224,7 @@ function planeGeometries() {
   const m = merged;
   return { white: m(white), glass: m(glass), dark: m(dark), stripe: m(stripe), red: m(red), green: m(green), prop: m(prop) };
 }
-const PLANE_VERSION = 2; // raised when the plane's model changes, so the player's own is made again
+const PLANE_VERSION = 3; // raised when the plane's model changes, so the player's own is made again
 const PAINTS = [0xb3262d, 0x1f3f7a, 0x2c6e49, 0xd99a1e];
 function planeMaterials(paint) {
   const std = (color, roughness = 0.5, metalness = 0.1) => new THREE.MeshStandardNodeMaterial({ color, roughness, metalness });
@@ -238,6 +239,7 @@ function makePlane(geos, mats) {
     m.castShadow = k === 'white' || k === 'dark' || k === 'stripe';
     m.receiveShadow = k === 'white';
     g.add(m);
+    if (k === 'stripe') g.userData.stripe = m;
   }
   const prop = new THREE.Group();
   prop.position.set(0, 1.38, 3.42);
@@ -362,35 +364,235 @@ function buildStairTruck(geos = stairTruckGeometries()) {
   return g;
 }
 
-// Ground service trucks: a fuel truck and a baggage tug with its carts, parked on the aprons (boxes, with colliders)
-function truckGeometries(t, g, out) {
-  const put = (geo) => geo.rotateY(t.heading).translate(t.x, g, t.z).toNonIndexed();
-  const wheels = (xs, zs, r) => { for (const x of xs) for (const z of zs) out.black.push(put(new THREE.CylinderGeometry(r, r, 0.3, 12).rotateZ(Math.PI / 2).translate(x, r, z))); };
-  if (t.kind === 'fuel') {
-    out.red.push(put(new THREE.BoxGeometry(2.4, 2.2, 2.2).translate(0, 1.6, 3.0)));
-    out.steel.push(put(new THREE.CylinderGeometry(1.1, 1.1, 5.2, 16).rotateX(Math.PI / 2).translate(0, 1.85, -1.1)));
-    out.red.push(put(new THREE.BoxGeometry(2.4, 0.5, 7.6).translate(0, 0.75, 0.6)));
-    out.black.push(put(new THREE.BoxGeometry(2.0, 0.7, 0.05).translate(0, 2.15, 4.11)));
-    wheels([-1.1, 1.1], [-2.4, -0.9, 3.0], 0.5);
-    return { half: [1.3, 4.4], h: 3 };
+// Ground service trucks to drive: an aircraft refueller (a cab ahead of an oval aluminium tank, a walkway and rails
+// along its top, a hose reel in the cabinet at its back) and a baggage tug (low, with a seat under a guard frame)
+// towing a train of covered baggage carts. Each is made here in its own frame on the ground, heading +z: its body, one
+// wheel to put at each of its `wheels` ([across, along, steers]; turned and spun when it's driven: controllers.js
+// createMachineEntity), and a tug's carts, each hitched by its drawbar's eye at the cart's origin and trailing back
+// along -z. `box` is its half width and half length round its middle and `top` its height, for its collider; a cart's
+// `axle` is from its eye back to its rear axle (pinned there as a trailer is, trailers.js towStep), and `gap` from its
+// eye to its own hitch for the next one.
+const GROUND = {
+  fueltruck: { box: [1.3, 4.45], top: 3.1, tyre: 0.5, wheels: [[-1.05, 2.9, 1], [1.05, 2.9, 1], [-1.05, -1.9, 0], [1.05, -1.9, 0]] },
+  tug: { box: [0.85, 1.6], top: 2.05, tyre: 0.32, hitch: -1.62, carts: 2, wheels: [[-0.66, 0.82, 1], [0.66, 0.82, 1], [-0.66, -0.82, 0], [0.66, -0.82, 0]] },
+  cart: { half: 0.82, axle: 2.85, gap: 3.45, tyre: 0.2, top: 2.05, wheels: [[-0.64, -1.45], [0.64, -1.45], [-0.64, -2.85], [0.64, -2.85]] }
+};
+// every kind the airport hands the player to drive (controllers.js MACHINES), and left standing where they get out
+const GROUND_KINDS = new Set(['stairtruck', 'fueltruck', 'tug']);
+const GROUND_PARTS = {};
+function groundParts(kind) {
+  if (GROUND_PARTS[kind]) return GROUND_PARTS[kind];
+  const P = { paint: [], yellow: [], steel: [], dark: [], rubber: [], glass: [], white: [], amber: [], red: [], bagA: [], bagB: [] };
+  const H = Math.PI / 2;
+  // a fender's arch over a wheel at (x, y, z), its radius r and width w
+  const arch = (k, x, y, z, r, w) => P[k].push(new THREE.CylinderGeometry(r, r, w, 18, 1, true, 0, Math.PI).rotateZ(H).translate(x, y, z));
+  if (kind === 'fueltruck') {
+    // the chassis rails and the cab: rounded, its glass all round, door seams and handles, grille, lamps and bumper
+    for (const x of [-0.5, 0.5]) P.dark.push(new THREE.BoxGeometry(0.18, 0.3, 8.2).translate(x, 0.72, -0.05));
+    P.paint.push(roundBox(2.4, 1.95, 1.95, 0.22).translate(0, 1.78, 3.32));
+    P.dark.push(new THREE.BoxGeometry(2.42, 0.06, 1.9).translate(0, 0.84, 3.32));
+    P.glass.push(new THREE.BoxGeometry(2.04, 0.82, 0.04).rotateX(-0.07).translate(0, 2.2, 4.3));
+    for (const s of [-1, 1]) {
+      P.glass.push(new THREE.BoxGeometry(0.04, 0.72, 1.1).translate(s * 1.205, 2.2, 3.5));
+      P.glass.push(new THREE.BoxGeometry(0.04, 0.6, 0.38).translate(s * 1.205, 2.2, 2.68));
+      for (const z of [2.92, 4.08]) P.dark.push(new THREE.BoxGeometry(0.03, 1.6, 0.03).translate(s * 1.21, 1.68, z));
+      P.dark.push(new THREE.BoxGeometry(0.03, 0.05, 0.24).translate(s * 1.215, 1.65, 3.0));
+      P.white.push(new THREE.CylinderGeometry(0.14, 0.14, 0.06, 16).rotateX(H).translate(s * 0.86, 1.2, 4.31));
+      P.amber.push(new THREE.BoxGeometry(0.22, 0.1, 0.04).translate(s * 1.04, 0.98, 4.31));
+      P.dark.push(rod(V(s * 1.2, 2.5, 4.05), V(s * 1.48, 2.5, 4.15), 0.025));
+      P.dark.push(roundBox(0.1, 0.4, 0.22, 0.03).translate(s * 1.52, 2.33, 4.15));
+      // a step up to the door, and the cab's grab handle
+      P.dark.push(new THREE.BoxGeometry(0.34, 0.05, 0.5).translate(s * 1.1, 0.52, 3.55));
+      P.white.push(rod(V(s * 1.22, 1.1, 2.55), V(s * 1.22, 2.0, 2.55), 0.02));
+      // the front wheels' arches in the cab's paint, the back wheels' black
+      arch('paint', s * 1.05, 0.5, 2.9, 0.6, 0.46);
+      arch('dark', s * 1.05, 0.5, -1.9, 0.6, 0.52);
+      // under the tank: lockers between the axles, and the lamps at the back
+      P.paint.push(roundBox(0.42, 0.62, 2.3, 0.05).translate(s * 0.98, 0.98, 0.5));
+      P.dark.push(new THREE.BoxGeometry(0.03, 0.5, 0.03).translate(s * 1.195, 0.98, 0.5));
+      P.red.push(new THREE.BoxGeometry(0.24, 0.14, 0.04).translate(s * 0.92, 0.78, -4.45));
+      P.amber.push(new THREE.BoxGeometry(0.06, 0.08, 0.14).translate(s * 1.2, 1.0, -3.6));
+    }
+    P.dark.push(new THREE.BoxGeometry(1.46, 0.46, 0.04).translate(0, 1.22, 4.31));
+    for (let k = 0; k < 5; k++) P.steel.push(new THREE.BoxGeometry(1.36, 0.03, 0.02).translate(0, 1.04 + k * 0.09, 4.33));
+    P.dark.push(roundBox(2.5, 0.28, 0.28, 0.07).translate(0, 0.66, 4.4));
+    P.amber.push(new THREE.CylinderGeometry(0.11, 0.13, 0.2, 12).translate(0, 2.86, 3.0));
+    // the tank: an oval barrel on a subframe, domed at both ends, three bands round it
+    P.dark.push(new THREE.BoxGeometry(1.9, 0.24, 5.9).translate(0, 0.98, -0.82));
+    P.steel.push(new THREE.CylinderGeometry(1, 1, 5.5, 32, 1, true).scale(1.14, 1, 0.84).rotateX(H).translate(0, 1.98, -0.8));
+    for (const s of [-1, 1]) P.steel.push(new THREE.SphereGeometry(1, 32, 10, 0, Math.PI * 2, 0, H).rotateX(s * H).scale(1.14, 0.84, 0.32).translate(0, 1.98, -0.8 + s * 2.75));
+    for (const z of [-2.7, -0.8, 1.1]) P.dark.push(new THREE.CylinderGeometry(1.015, 1.015, 0.08, 32, 1, true).scale(1.14, 1, 0.84).rotateX(H).translate(0, 1.98, z));
+    // along the top: two hatches, the walkway, and a rail each side of it on its posts
+    P.steel.push(new THREE.BoxGeometry(0.7, 0.05, 4.4).translate(0, 2.84, -0.8));
+    for (const z of [-2.0, 0.4]) {
+      P.dark.push(new THREE.CylinderGeometry(0.28, 0.3, 0.1, 18).translate(0, 2.9, z));
+      P.steel.push(new THREE.CylinderGeometry(0.2, 0.2, 0.05, 14).translate(0, 2.97, z));
+    }
+    for (const s of [-1, 1]) {
+      P.yellow.push(rod(V(s * 0.38, 3.52, -2.9), V(s * 0.38, 3.52, 1.3), 0.025));
+      for (const z of [-2.9, -1.5, -0.1, 1.3]) P.yellow.push(rod(V(s * 0.38, 2.86, z), V(s * 0.38, 3.52, z), 0.022));
+    }
+    // the back: a cabinet open on the hose reel, the hose's nozzle hung beside it, a ladder up to the walkway and a
+    // bumper
+    P.paint.push(roundBox(2.36, 1.45, 0.75, 0.06).translate(0, 1.5, -3.98));
+    P.dark.push(new THREE.BoxGeometry(1.7, 1.0, 0.04).translate(0, 1.5, -4.36));
+    P.steel.push(new THREE.CylinderGeometry(0.36, 0.36, 1.3, 20).rotateZ(H).translate(0, 1.5, -4.2));
+    for (const x of [-0.42, -0.2, 0.0, 0.2, 0.42]) P.rubber.push(new THREE.TorusGeometry(0.42, 0.06, 8, 22).rotateY(H).translate(x, 1.5, -4.2));
+    for (const x of [-0.66, 0.66]) P.steel.push(new THREE.CylinderGeometry(0.5, 0.5, 0.04, 22).rotateZ(H).translate(x, 1.5, -4.2));
+    P.rubber.push(rod(V(0.4, 1.1, -4.3), V(0.95, 0.9, -4.42), 0.05));
+    P.steel.push(rod(V(0.95, 0.9, -4.42), V(1.0, 0.65, -4.44), 0.045));
+    for (const x of [-1.05, -0.75]) P.yellow.push(rod(V(x, 0.5, -4.42), V(x, 2.95, -3.75), 0.025));
+    for (let k = 0; k < 6; k++) { const t = k / 5; P.yellow.push(rod(V(-1.05, 0.6 + t * 2.2, -4.39 + t * 0.6), V(-0.75, 0.6 + t * 2.2, -4.39 + t * 0.6), 0.02)); }
+    P.dark.push(roundBox(2.4, 0.22, 0.24, 0.05).translate(0, 0.6, -4.42));
+  } else if (kind === 'tug') {
+    // the low body, its hood over the engine, the bumpers fore and aft, the seat and the wheel under a guard frame
+    P.yellow.push(roundBox(1.5, 0.58, 3.0, 0.1).translate(0, 0.62, 0));
+    P.yellow.push(roundBox(1.42, 0.36, 1.15, 0.12).translate(0, 1.08, 0.86));
+    P.dark.push(new THREE.BoxGeometry(1.52, 0.05, 2.95).translate(0, 0.38, 0));
+    for (const z of [-1.55, 1.55]) P.rubber.push(roundBox(1.56, 0.3, 0.14, 0.05).translate(0, 0.6, z));
+    for (let k = 0; k < 4; k++) P.dark.push(new THREE.BoxGeometry(1.0, 0.03, 0.02).translate(0, 0.98 + k * 0.06, 1.44));
+    P.dark.push(roundBox(0.62, 0.14, 0.52, 0.05).translate(0, 1.0, -0.42));
+    P.dark.push(roundBox(0.62, 0.5, 0.12, 0.05).translate(0, 1.3, -0.74));
+    P.dark.push(rod(V(0, 0.95, 0.3), V(0, 1.35, 0.02), 0.03));
+    P.dark.push(new THREE.TorusGeometry(0.17, 0.02, 6, 18).rotateX(H - 0.6).translate(0, 1.36, 0.0));
+    for (const s of [-1, 1]) {
+      P.white.push(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 14).rotateX(H).translate(s * 0.5, 1.1, 1.44));
+      P.red.push(new THREE.BoxGeometry(0.14, 0.1, 0.04).translate(s * 0.55, 0.82, -1.51));
+      arch('yellow', s * 0.66, 0.32, 0.82, 0.4, 0.28);
+      arch('yellow', s * 0.66, 0.32, -0.82, 0.4, 0.28);
+      for (const z of [0.3, -1.2]) P.dark.push(rod(V(s * 0.66, 0.9, z), V(s * 0.66, 2.0, z), 0.035));
+    }
+    P.dark.push(new THREE.BoxGeometry(1.46, 0.05, 1.7).translate(0, 2.02, -0.45));
+    P.amber.push(new THREE.CylinderGeometry(0.08, 0.1, 0.14, 12).translate(0.45, 2.12, -0.9));
+    // its towing jaw and pin at the back
+    P.dark.push(new THREE.BoxGeometry(0.3, 0.14, 0.2).translate(0, 0.48, -1.6));
+    P.steel.push(new THREE.CylinderGeometry(0.03, 0.03, 0.24, 8).translate(0, 0.5, -1.62));
+  } else {
+    // a baggage cart: the drawbar and its yoke to the front axle, a steel deck on its frame, a rail along the sides
+    // and across the back, a canopy on four posts, and a few bags on it
+    P.dark.push(rod(V(0, 0.48, 0), V(0, 0.42, -0.85), 0.035));
+    for (const s of [-1, 1]) P.dark.push(rod(V(0, 0.42, -0.85), V(s * 0.55, 0.3, -1.45), 0.03));
+    P.steel.push(new THREE.BoxGeometry(1.5, 0.08, 2.4).translate(0, 0.55, -2.18));
+    for (const x of [-0.5, 0.5]) P.dark.push(new THREE.BoxGeometry(0.1, 0.14, 2.3).translate(x, 0.44, -2.18));
+    for (const z of [-1.45, -2.85]) P.dark.push(new THREE.BoxGeometry(1.2, 0.08, 0.1).translate(0, 0.25, z));
+    for (const s of [-1, 1]) {
+      const x = s * 0.72;
+      for (const z of [-1.0, -3.36]) P.dark.push(rod(V(x, 0.58, z), V(x, 1.98, z), 0.03));
+      for (const y of [0.85, 1.12]) P.steel.push(rod(V(x, y, -1.0), V(x, y, -3.36), 0.02));
+      for (const z of [-1.8, -2.6]) P.steel.push(rod(V(x, 0.58, z), V(x, 1.12, z), 0.018));
+    }
+    P.steel.push(rod(V(-0.72, 1.12, -3.36), V(0.72, 1.12, -3.36), 0.02));
+    P.paint.push(roundBox(1.6, 0.06, 2.55, 0.03).translate(0, 2.0, -2.18));
+    P.dark.push(new THREE.BoxGeometry(0.22, 0.1, 0.14).translate(0, 0.42, -3.42));
+    // the bags: suitcases on their sides, one on another, and a duffel
+    const bag = (k, w, h, d, x, z, yaw = 0, y = 0.59) => P[k].push(roundBox(w, h, d, 0.05).rotateY(yaw).translate(x, y + h / 2, z));
+    bag('bagA', 0.5, 0.28, 0.72, -0.35, -1.55, 0.1);
+    bag('bagB', 0.46, 0.24, 0.66, 0.3, -1.6, -0.05);
+    bag('bagB', 0.55, 0.3, 0.75, -0.3, -2.35);
+    bag('bagA', 0.42, 0.22, 0.6, 0.32, -2.4, 0.2);
+    bag('bagA', 0.5, 0.26, 0.62, -0.05, -1.6, 0.3, 0.87);
+    P.bagB.push(new THREE.CylinderGeometry(0.17, 0.17, 0.7, 12).rotateZ(H).translate(0.05, 0.76, -3.0));
   }
-  // the tug, and three open baggage carts behind it
-  out.yellow.push(put(new THREE.BoxGeometry(1.5, 0.8, 2.4).translate(0, 0.65, 0)));
-  out.black.push(put(new THREE.BoxGeometry(1.3, 0.5, 0.6).translate(0, 1.3, -0.5)));
-  wheels([-0.7, 0.7], [-0.8, 0.8], 0.3);
-  for (let k = 0; k < 3; k++) {
-    const z = -3.2 - k * 2.9;
-    out.steel.push(put(new THREE.BoxGeometry(1.5, 0.15, 2.3).translate(0, 0.55, z)));
-    for (const x of [-0.72, 0.72]) out.steel.push(put(new THREE.BoxGeometry(0.06, 0.8, 2.3).translate(x, 1.0, z)));
-    out.blue.push(put(new THREE.BoxGeometry(1.2, 0.6, 1.0).translate(0, 0.93, z + 0.4 - (k % 2) * 0.8)));
-    wheels([-0.6, 0.6], [z - 0.8, z + 0.8], 0.2);
-  }
-  return { half: [0.9, 1.4 + 3 * 2.9 + 1.2], h: 1.6, back: true };
+  const body = {};
+  for (const k in P) body[k] = P[k].length ? merged(P[k]) : null;
+  // one wheel: its tyre with rounded shoulders, the rim and the hub with a bar across it (to see it turn), axle along x
+  const r = (GROUND[kind] || GROUND.cart).tyre, w = r * (kind === 'fueltruck' ? 0.9 : 0.8);
+  const wheel = {
+    rubber: merged([new THREE.CylinderGeometry(r * 0.92, r * 0.92, w, 22).rotateZ(H), ...[-1, 1].map((s) => new THREE.TorusGeometry(r * 0.8, r * 0.18, 6, 22).rotateY(H).translate(s * (w / 2 - r * 0.12), 0, 0))]),
+    steel: merged([new THREE.CylinderGeometry(r * 0.58, r * 0.58, w + 0.02, 16).rotateZ(H)]),
+    dark: merged([new THREE.CylinderGeometry(r * 0.2, r * 0.2, w + 0.05, 8).rotateZ(H), new THREE.BoxGeometry(w + 0.04, r * 0.08, r * 0.9)])
+  };
+  return (GROUND_PARTS[kind] = { body, wheel });
 }
+const GROUND_EXTRA = {};
+function groundMaterial(k) {
+  if (GROUND_EXTRA[k]) return GROUND_EXTRA[k];
+  const std = (color, roughness, metalness) => new THREE.MeshStandardNodeMaterial({ color, roughness, metalness });
+  if (k === 'paint') return (GROUND_EXTRA[k] = std(0xeceeed, 0.38, 0.1));
+  if (k === 'bagA') return (GROUND_EXTRA[k] = std(0x2b3447, 0.75, 0));
+  if (k === 'bagB') return (GROUND_EXTRA[k] = std(0x3a3a3c, 0.7, 0));
+  return stairMaterial(k);
+}
+// a set of parts as meshes in a group (shadows from all but the lamps and glass)
+function partMeshes(parts) {
+  const g = new THREE.Group();
+  for (const k in parts) {
+    if (!parts[k]) continue;
+    const m = new THREE.Mesh(parts[k], groundMaterial(k));
+    m.castShadow = k !== 'glass' && k !== 'amber' && k !== 'red';
+    m.receiveShadow = true;
+    g.add(m);
+  }
+  return g;
+}
+// The truck the player drives, in its own frame: its body, its wheels each in a pivot (`front` ones steer) with the
+// tyre inside it to spin, and a tug's carts, each a group with its own wheels (posed behind it as it goes:
+// controllers.js poseCarts)
+function buildGroundVehicle(kind) {
+  const spec = GROUND[kind], parts = groundParts(kind);
+  const body = partMeshes(parts.body);
+  const wheels = spec.wheels.map(([x, z, front]) => {
+    const pivot = new THREE.Group(), tire = partMeshes(parts.wheel);
+    pivot.position.set(x, spec.tyre, z);
+    pivot.add(tire);
+    return { pivot, tire, front: !!front };
+  });
+  const carts = [];
+  for (let k = 0; k < (spec.carts || 0); k++) {
+    const cp = groundParts('cart'), group = partMeshes(cp.body), tires = [];
+    group.name = 'BaggageCart';
+    for (const [x, z] of GROUND.cart.wheels) {
+      const tire = partMeshes(cp.wheel);
+      tire.position.set(x, GROUND.cart.tyre, z);
+      group.add(tire);
+      tires.push(tire);
+    }
+    carts.push({ group, tires });
+  }
+  return { body, wheels, carts };
+}
+// Where a tug's carts stand behind it at (x, z) heading `heading`: each one's hitch eye and heading (`yaws`; straight
+// behind it where they aren't given)
+function cartsBehind(x, z, heading, yaws = []) {
+  const spec = GROUND.tug, out = [];
+  let hx = x + Math.sin(heading) * spec.hitch, hz = z + Math.cos(heading) * spec.hitch;
+  for (let k = 0; k < spec.carts; k++) {
+    const yaw = Number.isFinite(yaws[k]) ? yaws[k] : heading;
+    out.push({ hx, hz, yaw });
+    hx -= Math.sin(yaw) * GROUND.cart.gap; hz -= Math.cos(yaw) * GROUND.cart.gap;
+  }
+  return out;
+}
+// The parked truck's parts merged, one geometry a material, in its own frame at (x, z) heading `heading`, standing at
+// height `g`; a tug's carts behind it as `carts` (cartsBehind) has them, each on the ground at its own height `ys`
+function parkedGeometries(kind, x, z, heading, g, carts = [], ys = []) {
+  const spec = GROUND[kind], parts = groundParts(kind), out = {};
+  const put = (geos, mx) => { for (const k in geos) if (geos[k]) (out[k] ??= []).push(geos[k].clone().applyMatrix4(mx)); };
+  const M = (px, py, pz, yaw = 0) => new THREE.Matrix4().makeRotationY(yaw).setPosition(px, py, pz);
+  put(parts.body, M(0, 0, 0));
+  for (const [wx, wz] of spec.wheels) put(parts.wheel, M(wx, spec.tyre, wz));
+  const sn = Math.sin(heading), cs = Math.cos(heading), cp = carts.length ? groundParts('cart') : null;
+  for (const [k, c] of carts.entries()) {
+    // (into the truck's frame: across is (cs, -sn), along (sn, cs))
+    const dx = c.hx - x, dz = c.hz - z, at = M(dx * cs - dz * sn, (ys[k] ?? g) - g, dx * sn + dz * cs, c.yaw - heading);
+    put(cp.body, at);
+    for (const [wx, wz] of GROUND.cart.wheels) put(cp.wheel, at.clone().multiply(M(wx, GROUND.cart.tyre, wz)));
+  }
+  const geos = {};
+  for (const k in out) geos[k] = merged(out[k]);
+  return geos;
+}
+// where the ground trucks are parked, as the stairs are listed in airport-data.js: x, z, heading
 const TRUCKS = [
+  // (no fuel truck parked: the player had the one there taken away; its model and handling are kept for one)
   { kind: 'tug', x: 255, z: 6080, heading: 0 },
   { kind: 'tug', x: 225, z: 6089, heading: Math.PI }
 ];
+// where the police helicopter stands when it isn't up (police-heli.js), at the west end of the row by the FBO
+const POLICE_SPOT = { x: 90, z: 6075, heading: 0.15 };
+// the circuit's plane: how long it waits at its stop on the runway between circuits (s), and how far before it it
+// starts braking for it (m)
+const HOLD = 25, BRAKE = 360;
 
 function createAirport(group) {
   group.name = 'Airport';
@@ -643,79 +845,149 @@ function createAirport(group) {
     group.add(m);
     stairMeshes.push(m);
   }
-  let moved = null, heldStairs = -1;
-  try { moved = load('airportStairs'); heldStairs = load('airportStairsHeld') ?? -1; } catch { moved = null; }
+  // And the ground trucks, the fuel truck and the baggage tugs with their carts: each its own few meshes where it
+  // stands, rebuilt as it's left somewhere, and solid there (its boxes among the town's: `hooks`, given by main.js once
+  // the game is under way; till then they're with the airport's own `colliders`).
+  // `ground`: every one the player can drive away, the airstairs first (so a saved `airportStairsHeld` still names the
+  // same one); where each was left is kept with the game's saves, the trucks' carts' headings with them
+  const ground = [], trucks = [], hooks = { add: null, remove: null };
+  let moved = null, movedTrucks = null, held = -1;
+  try { moved = load('airportStairs'); movedTrucks = load('airportTrucks'); held = load('airportStairsHeld') ?? -1; } catch { moved = movedTrucks = null; }
   for (let i = 0; i < S.length; i += 3) {
-    const s = { x: S[i], z: S[i + 1], heading: S[i + 2] };
+    const s = { kind: 'stairtruck', x: S[i], z: S[i + 1], heading: S[i + 2] };
     const m = moved?.[i / 3];
     if (m && m.every(Number.isFinite)) [s.x, s.z, s.heading] = m;
     // a mapped spot that would put the truck into a hangar's wall is left empty (kept in the list for the saves)
     else if (!clearOfBuildings(s.x, s.z, s.heading, STAIR_FOOT)) s.blocked = true;
     stairs.push(s);
-    setStairs(s);
+    ground.push(s);
   }
-  function setStairs(s) {
-    s.g = groundHeight(s.x, s.z) + (onAirfield(s.x, s.z) ? PAVE : 0);
-    s.sn = Math.sin(s.heading); s.cs = Math.cos(s.heading);
-    const i = stairs.indexOf(s), shown = !s.blocked && i !== heldStairs;
-    const mx = new THREE.Matrix4().compose(V(s.x, s.g, s.z), new THREE.Quaternion().setFromAxisAngle(V(0, 1, 0), s.heading), shown ? V(1, 1, 1) : V(0, 0, 0));
-    for (const m of stairMeshes) {
-      m.setMatrixAt(i, mx);
-      m.instanceMatrix.needsUpdate = true;
-      m.computeBoundingSphere(); // a truck can be left anywhere in town
+  // a truck's footprint, as STAIR_FOOT is: its corners and middle, and a tug's carts straight back behind it
+  const footOf = (kind) => {
+    const [w, l] = GROUND[kind].box, foot = [[0, 0], [-w, -l], [w, -l], [-w, l], [w, l]];
+    if (kind === 'tug') for (let k = 1; k <= GROUND.tug.carts; k++) foot.push([-0.8, GROUND.tug.hitch - k * GROUND.cart.gap], [0.8, GROUND.tug.hitch - k * GROUND.cart.gap]);
+    return foot;
+  };
+  for (const [k, t] of TRUCKS.entries()) {
+    const v = { kind: t.kind, x: t.x, z: t.z, heading: t.heading, yaws: [], boxes: [], mesh: null };
+    v.homeBlocked = !clearOfBuildings(t.x, t.z, t.heading, footOf(t.kind));
+    const m = movedTrucks?.[k];
+    if (Array.isArray(m) && m.every(Number.isFinite) && m.length >= 3) { [v.x, v.z, v.heading] = m; v.yaws = m.slice(3); }
+    else v.blocked = v.homeBlocked;
+    trucks.push(v);
+    ground.push(v);
+  }
+  // a box a collider fills: (x, z) its middle, turned to `yaw`, half `w` across and `l` along, from the ground at `g`
+  const boxAt = (x, z, yaw, w, l, g, top) => {
+    const sn = Math.sin(yaw), cs = Math.cos(yaw);
+    const ring = [[-w, -l], [w, -l], [w, l], [-w, l]].map(([a, b]) => ({ x: x + a * cs + b * sn, z: z - a * sn + b * cs }));
+    return { minX: Math.min(...ring.map((p) => p.x)), maxX: Math.max(...ring.map((p) => p.x)), minZ: Math.min(...ring.map((p) => p.z)), maxZ: Math.max(...ring.map((p) => p.z)),
+      minY: g - 1, maxY: g + top, polygon: { outer: ring, holes: [] } };
+  };
+  // one put where it is now: the stairs' instance, a truck's meshes and boxes (none while it's the player's)
+  function placeGround(v) {
+    v.g = groundHeight(v.x, v.z) + (onAirfield(v.x, v.z) ? PAVE : 0);
+    v.sn = Math.sin(v.heading); v.cs = Math.cos(v.heading);
+    const i = ground.indexOf(v), shown = !v.blocked && i !== held;
+    if (v.kind === 'stairtruck') {
+      const mx = new THREE.Matrix4().compose(V(v.x, v.g, v.z), new THREE.Quaternion().setFromAxisAngle(V(0, 1, 0), v.heading), shown ? V(1, 1, 1) : V(0, 0, 0));
+      for (const m of stairMeshes) {
+        m.setMatrixAt(i, mx);
+        m.instanceMatrix.needsUpdate = true;
+        m.computeBoundingSphere(); // a truck can be left anywhere in town
+      }
+      return;
     }
+    if (v.mesh) {
+      v.mesh.removeFromParent();
+      for (const m of v.mesh.children) m.geometry.dispose();
+      v.mesh = null;
+    }
+    if (v.boxes.length) {
+      if (hooks.remove) hooks.remove(v.boxes);
+      else for (const b of v.boxes) { const j = colliders.indexOf(b); if (j >= 0) colliders.splice(j, 1); }
+      v.boxes = [];
+    }
+    if (!shown) return;
+    const spec = GROUND[v.kind], carts = v.kind === 'tug' ? cartsBehind(v.x, v.z, v.heading, v.yaws) : [];
+    const ys = carts.map((c) => {
+      const cx = c.hx - Math.sin(c.yaw) * 1.75, cz = c.hz - Math.cos(c.yaw) * 1.75;
+      return groundHeight(cx, cz) + (onAirfield(cx, cz) ? PAVE : 0);
+    });
+    v.mesh = partMeshes(parkedGeometries(v.kind, v.x, v.z, v.heading, v.g, carts, ys));
+    v.mesh.name = v.kind === 'tug' ? 'AirportBaggageTug' : 'AirportFuelTruck';
+    v.mesh.userData.groundTruck = true;
+    v.mesh.position.set(v.x, v.g, v.z);
+    v.mesh.rotation.y = v.heading;
+    group.add(v.mesh);
+    v.mesh.updateMatrixWorld(true);
+    // its boxes: the truck's, and each cart's from its drawbar's eye back
+    v.boxes = [boxAt(v.x, v.z, v.heading, spec.box[0], spec.box[1], v.g, spec.top)];
+    for (const [k, c] of carts.entries()) {
+      const half = GROUND.cart.gap / 2;
+      v.boxes.push(boxAt(c.hx - Math.sin(c.yaw) * half, c.hz - Math.cos(c.yaw) * half, c.yaw, GROUND.cart.half, half, ys[k], GROUND.cart.top));
+    }
+    if (hooks.add) hooks.add(v.boxes);
+    else colliders.push(...v.boxes);
   }
-  const saveStairs = () => { save('airportStairs', stairs.map((s) => [s.x, s.z, s.heading])); save('airportStairsHeld', heldStairs); };
-  // the stair truck nearest (x, z), from beside its cab or its flight
-  function nearestStairs(x, z, reach) {
+  for (const v of ground) placeGround(v);
+  const saveGround = () => {
+    save('airportStairs', stairs.map((s) => [s.x, s.z, s.heading]));
+    save('airportTrucks', trucks.map((v) => [v.x, v.z, v.heading, ...v.yaws.filter(Number.isFinite)]));
+    save('airportStairsHeld', held);
+  };
+  // how far (x, z) is from the one standing at v: its box, from beside its cab, its flight or its seat
+  const EXTENT = { stairtruck: [1.2, -5.0, 5.6], fueltruck: [1.3, -4.45, 4.45], tug: [0.85, -1.6, 1.6] };
+  // the airstairs or ground truck nearest (x, z) within reach (only of that kind, when it's given)
+  function nearestGround(x, z, reach, kind = null) {
     let best = null;
-    for (const [i, s] of stairs.entries()) {
-      if (i === heldStairs || s.blocked) continue;
-      const dx = x - s.x, dz = z - s.z, t = dx * s.sn + dz * s.cs, w = dx * s.cs - dz * s.sn;
-      const d = Math.hypot(Math.max(0, Math.abs(w) - 1.2), Math.max(0, t - 5.6, -5.0 - t));
-      if (d < reach && (!best || d < best.d)) best = { i, d, x: s.x, z: s.z, yaw: s.heading };
+    for (const [i, v] of ground.entries()) {
+      if (i === held || v.blocked || (kind && v.kind !== kind)) continue;
+      const [w0, t0, t1] = EXTENT[v.kind], dx = x - v.x, dz = z - v.z, t = dx * v.sn + dz * v.cs, w = dx * v.cs - dz * v.sn;
+      const d = Math.hypot(Math.max(0, Math.abs(w) - w0), Math.max(0, t - t1, t0 - t));
+      if (d < reach && (!best || d < best.d)) best = { i, d, x: v.x, z: v.z, yaw: v.heading, kind: v.kind, yaws: v.yaws };
     }
     return best;
   }
-  // drive stair truck i away: its spot stands empty; the one driven before stays where it was left
-  function takeStairs(i) {
-    if (heldStairs >= 0 && heldStairs !== i && stairs[heldStairs]) { const s = stairs[heldStairs]; heldStairs = -1; setStairs(s); }
-    heldStairs = i;
-    setStairs(stairs[i]);
-    saveStairs();
-    return { kind: 'stairtruck', hex: 0, style: 0 };
+  // drive the one at i away: its spot stands empty; the one driven before stays where it was left
+  function takeGround(i) {
+    if (held >= 0 && held !== i && ground[held]) { const v = ground[held]; held = -1; placeGround(v); }
+    held = i;
+    placeGround(ground[i]);
+    saveGround();
+    return { kind: ground[i].kind, hex: 0, style: 0 };
   }
-  // the player leaves the one they drove at (x, z): it stands there to climb and jump off again
-  function leaveStairs(x, z, heading) {
-    const s = stairs[heldStairs];
-    if (!s) return;
-    heldStairs = -1;
-    Object.assign(s, { x, z, heading, blocked: false });
-    setStairs(s);
-    saveStairs();
+  // the player leaves the one they drove at (x, z): it stands there (the airstairs to climb and jump off again), a
+  // tug's carts at the headings `yaws` they were towed to
+  function leaveGround(x, z, heading, yaws = []) {
+    const v = ground[held];
+    if (!v) return;
+    held = -1;
+    Object.assign(v, { x, z, heading, blocked: false, yaws: v.kind === 'tug' ? [...yaws] : [] });
+    placeGround(v);
+    saveGround();
   }
-  // a reloaded game whose player was driving one: that one is theirs
+  // a reloaded game whose player was driving one of `kind`: that one is theirs
   // (the one nearest where its truck is, when that's known), and one got back into after a reload is too
-  function claimStairs(x, z) {
-    const open = stairs.filter((s) => !s.blocked);
-    if (heldStairs >= 0 || !open.length) return;
+  function claimGround(x, z, kind = 'stairtruck') {
+    const open = ground.filter((v) => !v.blocked && v.kind === kind);
+    if (held >= 0 || !open.length) return;
     let pick = open[0];
-    if (Number.isFinite(x)) for (const s of open) if (Math.hypot(s.x - x, s.z - z) < Math.hypot(pick.x - x, pick.z - z)) pick = s;
-    const i = stairs.indexOf(pick);
-    heldStairs = i;
-    setStairs(stairs[i]);
-    saveStairs();
+    if (Number.isFinite(x)) for (const v of open) if (Math.hypot(v.x - x, v.z - z) < Math.hypot(pick.x - x, pick.z - z)) pick = v;
+    held = ground.indexOf(pick);
+    placeGround(pick);
+    saveGround();
   }
-  // the ground trucks
-  const truckParts = { red: [], steel: [], black: [], yellow: [], blue: [] };
-  for (const t of TRUCKS) {
-    const g = groundHeight(t.x, t.z) + PAVE, { half, h, back } = truckGeometries(t, g, truckParts);
-    const sn = Math.sin(t.heading), cs = Math.cos(t.heading);
-    // the box it fills, along its heading (a tug's carts trail behind it)
-    const z0 = back ? -half[1] + 1.4 : -half[1], z1 = back ? 1.4 : half[1];
-    const ring = [[-half[0], z0], [half[0], z0], [half[0], z1], [-half[0], z1]].map(([a, b]) => ({ x: t.x + a * cs + b * sn, z: t.z - a * sn + b * cs }));
-    colliders.push({ minX: Math.min(...ring.map((p) => p.x)), maxX: Math.max(...ring.map((p) => p.x)), minZ: Math.min(...ring.map((p) => p.z)), maxZ: Math.max(...ring.map((p) => p.z)),
-      minY: g - 1, maxY: g + h, polygon: { outer: ring, holes: [] } });
+  // a new game: the fuel truck and the tugs back where they're parked at the start (the airstairs stand where they were
+  // left, as before)
+  function homeGround() {
+    if (ground[held]?.kind !== 'stairtruck') held = -1;
+    for (const [k, t] of TRUCKS.entries()) {
+      const v = trucks[k];
+      Object.assign(v, { x: t.x, z: t.z, heading: t.heading, yaws: [], blocked: v.homeBlocked });
+      placeGround(v);
+    }
+    saveGround();
   }
   // orange cones off each parked plane's wingtips and round the stairs
   const cones = [];
@@ -727,17 +999,12 @@ function createAirport(group) {
     for (const w of [-6.2, 6.2]) cone(P[i] + w * c, P[i + 1] - w * s);
   }
   for (const s of stairs) for (const w of [-2, 2]) cone(s.x + s.sn * 7 + w * s.cs, s.z + s.cs * 7 - w * s.sn);
-  addSolid(truckParts.yellow, 0xe8b923, 'AirportGroundYellow', 0.2);
-  addSolid(truckParts.black, 0x1e1e20, 'AirportTyres', 0);
-  addSolid(truckParts.red, 0xb52a24, 'AirportFuelTrucks', 0.2);
-  addSolid(truckParts.steel, 0xb9bdbf, 'AirportTruckSteel', 0.6);
-  addSolid(truckParts.blue, 0x2d4a73, 'AirportBags', 0);
   addSolid(cones, 0xff6a1a, 'AirportCones', 0);
 
   // the top of the airstairs at (x, z), or -Infinity off them
   function stairTop(x, z) {
     for (const [i, s] of stairs.entries()) {
-      if (i === heldStairs || s.blocked) continue;
+      if (i === held || s.blocked) continue;
       const dx = x - s.x, dz = z - s.z;
       if (dx * dx + dz * dz > 49) continue;
       const t = dx * s.sn + dz * s.cs, w = dx * s.cs - dz * s.sn;
@@ -759,6 +1026,7 @@ function createAirport(group) {
   // so the saved `taken` still names the same aircraft)
   for (const c of craft) if (c.kind === 'plane' && !clearOfBuildings(c.x, c.z, c.heading, PLANE_FOOT)) c.blocked = true;
   // the one the player took last is theirs, so its spot stands empty (kept with the game's saves)
+  // ('circuit' for the plane off the touch-and-go circuit, below)
   let taken = -1;
   try { taken = load('airportTaken') ?? -1; } catch { taken = -1; }
 
@@ -772,7 +1040,7 @@ function createAirport(group) {
     for (let i = 2; i < l.length; i += 2) if (segDist(x, z, l[i - 2], l[i - 1], l[i], l[i + 1]) < r) return true;
     return false;
   });
-  const taken2 = [...craft.map((c) => [c.x, c.z]), ...stairs.map((t) => [t.x, t.z]), ...TRUCKS.map((t) => [t.x, t.z])];
+  const taken2 = [...craft.map((c) => [c.x, c.z]), [POLICE_SPOT.x, POLICE_SPOT.z], ...stairs.map((t) => [t.x, t.z]), ...TRUCKS.map((t) => [t.x, t.z])];
   const rows = [];
   for (const a of AIRPORT.aprons) {
     const ring = pts(a);
@@ -820,7 +1088,7 @@ function createAirport(group) {
     if (c.kind === 'plane') {
       c.slot = nP++;
       // (the mapped ones' paints in turn, the tied-down rows' in another order)
-      const paint = PAINTS[(c.tied ? i * 3 + 1 : i) % PAINTS.length];
+      const paint = c.paint = PAINTS[(c.tied ? i * 3 + 1 : i) % PAINTS.length];
       planeParts.find((p) => p.mesh.name === 'ParkedPlanes_stripe').mesh.setColorAt(c.slot, new THREE.Color(paint));
       // the propeller left where it stopped
       c.parts = [...planeParts.map((p) => ({ mesh: p.mesh, local: p.local })),
@@ -852,7 +1120,7 @@ function createAirport(group) {
   // (shown neither far off nor while the field itself isn't drawn, `gone`, so nothing parks on bare lawn)
   const showFleet = () => {
     for (const m of fleet) m.visible = !far && !gone;
-    if (circuit) circuit.plane.visible = !far && !gone;
+    if (circuit) circuit.plane.visible = !far && !gone && taken !== 'circuit';
   };
   showFleet();
 
@@ -987,12 +1255,23 @@ function createAirport(group) {
     const plane = makePlane(planeGeos, paints[2]);
     plane.name = 'AirportCircuitPlane';
     group.add(plane);
-    circuit = { curve, plane, length: curve.getLength(), u: 0, heading: 0, roll: 0, p: V(0, 0, 0), t: V(0, 0, 0) };
+    circuit = { curve, plane, length: curve.getLength(), u: 0, v: 0, hold: 0, heading: 0, roll: 0, p: V(0, 0, 0), t: V(0, 0, 0) };
+    // between circuits it lands to a stop on the runway, its far end ahead, and waits there a while before going round
+    // again (`stop`, how far round the circuit that is: the nearest of its points to it)
+    const stopAt = at([-L + 300, 0, 0]);
+    let best = Infinity;
+    for (let k = 0; k < 2000; k++) {
+      const d = curve.getPointAt(k / 2000, circuit.p).distanceToSquared(stopAt);
+      if (d < best) { best = d; circuit.stop = k / 2000; }
+    }
+    // (it starts out waiting there)
+    circuit.u = circuit.stop;
+    circuit.hold = HOLD * 0.4;
   }
   // far from the airport (over 1.8 km off) its aircraft and airstairs, a few draws each and specks at that distance,
   // aren't drawn (`far`, set here)
   // Lamp: on the Xbox the whole field isn't drawn from over a kilometre beyond its edge (device-tier.js), but for
-  // airstairs the player left standing somewhere else
+  // airstairs and ground trucks the player left standing somewhere else
   // `cam2`: the second player's camera in split screen, whose half shows the field when they're near it
   function update(dt, cam, cam2 = null) {
     if (socks.length) blowSocks();
@@ -1002,7 +1281,7 @@ function createAirport(group) {
     if (TIER.landmarkReach && (off > TIER.landmarkReach + 900) !== gone) {
       gone = !gone;
       for (const o of group.children) {
-        if (stairMeshes.includes(o)) continue;
+        if (stairMeshes.includes(o) || o.userData.groundTruck) continue;
         if (gone) { o.userData.shownNear = o.visible; o.visible = false; } else o.visible = o.userData.shownNear ?? true;
       }
       showFleet();
@@ -1012,16 +1291,29 @@ function createAirport(group) {
       showFleet();
     }
     // the airstairs are drawn near the field, and from anywhere near one the player left standing somewhere else
-    const stairsShown = !far || stairs.some((s, i) => !s.blocked && i !== heldStairs && [cam, cam2].some((c) => c && Math.hypot(c.x - s.x, c.z - s.z) < 1800));
+    const near = (v) => [cam, cam2].some((c) => c && Math.hypot(c.x - v.x, c.z - v.z) < 1800);
+    const stairsShown = !far || stairs.some((s, i) => !s.blocked && i !== held && near(s));
     if (stairMeshes[0] && stairMeshes[0].visible !== stairsShown) for (const m of stairMeshes) m.visible = stairsShown;
+    // (and each ground truck the same way, on its own)
+    for (const v of trucks) if (v.mesh) v.mesh.visible = !far || near(v);
     if (far) return;
     beacon.rotation.y += dt * 2.1;
     beacon.updateMatrixWorld(true);
-    if (!circuit) return;
+    if (!circuit || taken === 'circuit') return;
     const c = circuit, low = c.p.y - groundHeight(c.p.x, c.p.z);
-    // slower on the ground, cruising in the air
-    const speed = low < 3 ? 34 : 46;
-    c.u = (c.u + (dt * speed) / c.length) % 1;
+    // slower on the ground, cruising in the air; braking to its stop on the runway, waiting there, and away again
+    const toStop = ((((c.stop - c.u) % 1) + 1) % 1) * c.length;
+    if (c.hold > 0) {
+      c.hold -= dt;
+      c.v = 0;
+      c.departing = true;
+    } else {
+      if (c.departing && toStop > BRAKE) c.departing = false;
+      const want = Math.min(low < 3 ? 34 : 46, !c.departing && toStop < BRAKE ? Math.sqrt(2 * 3 * toStop) : Infinity);
+      c.v = want < c.v ? Math.max(want, c.v - dt * 4) : Math.min(want, c.v + dt * 3.2);
+      if (!c.departing && toStop < BRAKE && dt * c.v >= toStop - 0.05) { c.u = c.stop; c.v = 0; c.hold = HOLD; }
+    }
+    c.u = (c.u + (dt * c.v) / c.length) % 1;
     c.curve.getPointAt(c.u, c.p);
     c.curve.getTangentAt(c.u, c.t);
     const floor = groundHeight(c.p.x, c.p.z) + PAVE + 0.25;
@@ -1032,7 +1324,8 @@ function createAirport(group) {
     c.roll += (Math.max(-0.6, Math.min(0.6, -(turn / Math.max(dt, 1e-3)) * 2.2)) - c.roll) * Math.min(1, dt * 2);
     c.plane.position.set(c.p.x, Math.max(floor, c.p.y), c.p.z);
     c.plane.rotation.set(-Math.atan2(c.t.y, Math.hypot(c.t.x, c.t.z)) * (c.p.y > floor + 0.5 ? 1 : 0), heading, c.roll, 'YXZ');
-    c.plane.userData.prop.rotation.z += dt * 60;
+    // (the propeller idling while it waits)
+    c.plane.userData.prop.rotation.z += dt * (c.hold > 0 ? 25 : 60);
     c.plane.updateMatrixWorld(true);
   }
 
@@ -1046,28 +1339,51 @@ function createAirport(group) {
       const s = (d / reach) * facing(c.x, c.z);
       if (s < score) { score = s; best = { i, x: c.x, z: c.z, heading: c.heading, kind: c.kind, d }; }
     }
+    // and the circuit's plane, while it waits on the runway
+    if (circuit && taken !== 'circuit' && circuit.hold > 0.5 && !far && !gone) {
+      const c = circuit.plane.position, d = Math.hypot(c.x - x, c.z - z);
+      if (d < reach && (d / reach) * facing(c.x, c.z) < score) best = { i: 'circuit', x: c.x, z: c.z, heading: circuit.heading, kind: 'plane', d };
+    }
     return best;
   }
   // take aircraft i: it becomes the player's and its spot stands empty; the one taken before is back in its own spot
+  // ('circuit', the plane off the circuit, waiting on the runway: it leaves the circuit, and is back on it, waiting
+  // at its stop, once the player takes another)
   function take(i) {
-    if (!craft[i] || craft[i].blocked) return null;
-    const before = craft[taken];
+    const one = i === 'circuit' ? circuit && { x: circuit.plane.position.x, z: circuit.plane.position.z, heading: circuit.heading, kind: 'plane', paint: PAINTS[2] } : craft[i];
+    if (!one || one.blocked) return null;
+    release();
     taken = i;
-    if (before) place(before);
-    place(craft[i]);
+    if (i === 'circuit') showFleet(); else place(one);
     for (const m of fleet) m.computeBoundingSphere();
     save('airportTaken', taken);
-    save('playerCraft', craft[i].kind);
-    const { x, z, heading, kind } = craft[i];
-    return { x, z, heading, kind };
+    save('playerCraft', one.kind);
+    save('playerPaint', one.paint ?? null);
+    const { x, z, heading, kind, paint } = one;
+    return { x, z, heading, kind, paint };
+  }
+  // none of them the player's: the one taken last back in its spot (the player off in the police helicopter, main.js)
+  function release() {
+    const before = taken;
+    if (before === -1) return;
+    taken = -1;
+    if (before === 'circuit') {
+      if (circuit) { circuit.u = circuit.stop; circuit.v = 0; circuit.hold = HOLD; }
+      showFleet();
+    } else if (craft[before]) place(craft[before]);
+    for (const m of fleet) m.computeBoundingSphere();
+    save('airportTaken', taken);
   }
   // the player's flying machine as a helicopter or a plane (controllers.js updateHelicopter flies either): a plane of
   // its own (its own geometry, so it outlives this part being made again) in the helicopter's tilt pivot, the
   // helicopter's own parts hidden while it's a plane
-  function dress(h, kind) {
+  // `kind` 'police' is the police helicopter (police-heli.js), in their navy and white; `paint`, a plane's stripe
+  function dress(h, kind, paint) {
     if (!kind) { try { kind = h.craft ?? load('playerCraft'); } catch { kind = h.craft; } }
-    kind = kind === 'plane' ? 'plane' : 'helicopter';
+    if (paint === undefined) { try { paint = h.planePaint ?? load('playerPaint'); } catch { paint = h.planePaint; } }
+    kind = kind === 'plane' || kind === 'police' ? kind : 'helicopter';
     h.craft = kind;
+    h.planePaint = paint ?? PAINTS[0];
     if (h.planeModel && h.planeModel.userData.version !== PLANE_VERSION) { h.planeModel.removeFromParent(); h.planeModel = null; }
     if (kind === 'plane' && !h.planeModel) {
       h.planeModel = makePlane(planeGeometries(), planeMaterials(PAINTS[0]));
@@ -1075,19 +1391,27 @@ function createAirport(group) {
       h.planeModel.userData.version = PLANE_VERSION;
       h.tiltPivot.add(h.planeModel);
     }
+    // (the stripe in the paint of the one taken)
+    h.planeModel?.userData.stripe.material.color.setHex(h.planePaint);
+    // the helicopter's body and rotors in the police's livery, or the player's own
+    const own = createLoftedHelicopterMaterial(), police = createLoftedHelicopterMaterial('police');
+    h.tiltPivot.traverse((o) => { if (o.isMesh && (o.material === own || o.material === police)) o.material = kind === 'police' ? police : own; });
     // its wheels' feet where the helicopter's skids are (controllers.js HELI_REST: the skids 0.27 m over the tilt
     // pivot; the plane's model stands 0.25 m over its wheels' feet), so it rolls on the pavement rather than through it
     if (h.planeModel) h.planeModel.position.y = 0.27;
     for (const part of h.tiltPivot.children) part.visible = (part === h.planeModel) === (kind === 'plane');
-    h.label = kind === 'plane' ? 'Airplane' : 'Helicopter';
+    h.label = kind === 'plane' ? 'Airplane' : kind === 'police' ? 'Police Helicopter' : 'Helicopter';
     h.chaseDistance = kind === 'plane' ? 16 : 11.4;
     h.chaseHeight = kind === 'plane' ? 4.4 : 3.3;
     if (kind !== 'plane') h.tiltPivot.rotation.set(h.pitchAngle || 0, 0, h.rollAngle || 0);
   }
 
   const planes = craft.filter((c) => c.kind === 'plane').length;
-  log(`[airport] Ann Arbor Municipal: ${AIRPORT.runways.length} runways, ${AIRPORT.taxiways.length} taxiways, ${AIRPORT.buildings.length} buildings, ${craft.length - planes} helicopters, ${planes} planes, ${stairs.length} airstairs, ${tied.length} planes tied down`);
-  return { nearest, take, dress, stairTop, nearestStairs, takeStairs, leaveStairs, claimStairs, get stairsHeld() { return heldStairs >= 0; }, update, colliders, count: craft.length };
+  log(`[airport] Ann Arbor Municipal: ${AIRPORT.runways.length} runways, ${AIRPORT.taxiways.length} taxiways, ${AIRPORT.buildings.length} buildings, ${craft.length - planes} helicopters, ${planes} planes, ${stairs.length} airstairs, ${trucks.length} ground trucks, ${tied.length} planes tied down`);
+  // the police helicopter's spot, its skids on the apron as the parked ones' are (place)
+  const policeSpot = { ...POLICE_SPOT, y: groundHeight(POLICE_SPOT.x, POLICE_SPOT.z) + PAVE - 0.02 };
+  return { nearest, take, release, policeSpot, dress, stairTop, nearestGround, takeGround, leaveGround, claimGround, homeGround, hooks,
+    get groundHeld() { return held >= 0; }, update, colliders, count: craft.length };
 }
 
-export { createAirport, onAirfield, AIRFIELD_CENTRE, buildStairTruck, STAIR, PAVE };
+export { createAirport, onAirfield, AIRFIELD_CENTRE, buildStairTruck, buildGroundVehicle, GROUND, GROUND_KINDS, STAIR, PAVE };

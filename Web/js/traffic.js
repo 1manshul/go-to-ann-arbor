@@ -22,6 +22,7 @@ import {
 } from './cars.js';
 import {
   BUS_SPEC,
+  BUS_PAINT,
   buildLoftedBusBodyGeometry,
   buildBusSignGeometry,
   buildBusWheelGeo,
@@ -3996,7 +3997,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // of the road, on the sidewalk, and through a crosswalk with someone in it
   const watch = { edge: null, s: 0, lane: -1, over: 0, speeding: false, against: 0, againstDone: false, walk: 0, walkDone: false, passed: new WeakSet() };
   function watchDriving(dt) {
-    if (!player.active || player.mode !== 'car' || player.police) { watch.edge = null; watch.over = watch.against = watch.walk = 0; return; }
+    if (!player.active || player.mode !== 'car' || player.police || player.rail) { watch.edge = null; watch.over = watch.against = watch.walk = 0; return; }
     const sp = Math.hypot(player.vx, player.vz), mph = sp / 0.44704;
     const hx = player.vx / (sp || 1), hz = player.vz / (sp || 1);
     // speeding: once for each stretch of it, at its worst (on the record only: offence)
@@ -4177,6 +4178,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     rec.siren = rec.lights && entity.sirenKind !== 'beacon';
     // and in a police car at all, lights on or not: the police don't go after one of their own
     rec.police = mode === 'car' && entity?.sirenKind === 'police';
+    // and at a train's controls (controllers.js driveTrain): on its own line, with the streets' rules not its to keep
+    rec.rail = mode === 'car' && !!entity?.train;
     if (entity) {
       const heading = entity.heading || 0;
       const speed = entity.speed || 0;
@@ -4532,6 +4535,36 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     ridden = null;
     return ride;
   }
+  // Lamp: driving a bus (F beside its driver's door, main.js): the door at the front on its left, `out` metres out
+  function busCab(v, out) {
+    const yaw = v.yaw + (v.yawOffset || 0);
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    const side = 1.4 + out, ahead = v.half - 1.1;
+    return [v.x + fx * ahead + fz * side, v.z + fz * ahead - fx * side];
+  }
+  // the bus out on its route whose driver's door is within `reach` of (x, z), and nearer than its front door (where
+  // the player gets on to ride: boardBus); `peek` only says whether there's one. Taken, as it is (its colours, where it
+  // is, its heading and speed), it's off its route, and its trip done for the day, so no other bus comes along in its
+  // place on it
+  function driveBus(x, z, reach, peek = false) {
+    let best = null, bestD = reach;
+    for (const v of buses) {
+      if (!v.edge || v === ridden) continue;
+      const [cx, cz] = busCab(v, 0), d = Math.hypot(cx - x, cz - z);
+      if (d >= bestD) continue;
+      const [dx, dz] = busDoor(v, 0);
+      if (d < Math.hypot(dx - x, dz - z)) { bestD = d; best = v; }
+    }
+    if (peek || !best) return peek ? !!best : null;
+    const v = best;
+    const taken = { kind: 'bus', hex: v.um ? BUS_PAINT.um : BUS_PAINT.city, x: v.x, z: v.z, yaw: v.yaw + (v.yawOffset || 0), speed: v.speed };
+    releaseBus(v, true);
+    v.trail = null;
+    v.commit = null;
+    v.speed = 0;
+    v.dwellUntil = 0;
+    return taken;
+  }
 
   // Lamp: the player taking a car out of traffic (F, main.js): the nearest car within `reach` of (x, z), as it is
   // (its look, where it is, its heading and speed), taken off the road. It stays out of traffic while the player's car
@@ -4592,6 +4625,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // Lamp: the rollbacks out on the road this frame, { x, z, yaw, y } (trailers.js rollbackTop)
     rollbacks: () => rollbacksOut,
     boardBus,
+    driveBus,
     busRide,
     busesDue,
     leaveBus,

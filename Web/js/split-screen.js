@@ -12,7 +12,7 @@ import { GamepadControls } from './gamepad-controls.js';
 const MODES = ['person', 'car', 'cyclist', 'helicopter', 'kayak'];
 const FOLLOW = CAMERA_PRESETS.filter((p) => p.category === 'follow').map((p) => p.id);
 // the second player's car: the first's sports car, in Michigan blue
-const P2_CAR = { kind: 'sports', hex: 0x00274c, style: 0 };
+const P2_CAR = { kind: 'sports', hex: 0x00274c, style: 0, nos: true };
 
 // The second player, built when split screen first starts: each of their ways of getting around beside the first
 // player's, or where a kept split screen had them. `share` is what the city gives a player's controls to run into.
@@ -21,6 +21,8 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
   Object.assign(cm, share);
   // the keyboard and the touch screen are the first player's: this one hears only its own controller
   cm._blendInput = (action) => { cm.keys[action] = cm._gamepadKeys[action] || false; };
+  // (and its car's pops and its bike's wheelies are felt in their controller: the second, lamp-game.js rumble)
+  cm.padIndex = 1;
   cm.restyleCar(P2_CAR);
   // no lamps that light the street: a light more in the scene would build every material's shader again
   const lamps = [...(cm.entities.car.headLights || [])];
@@ -128,7 +130,21 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
   const fill = document.createElement('span');
   fill.className = 'p2-meter';
   meter.append(fill);
-  gauge.append(top, speedRow, meter);
+  // and their nitrous, as the first player's shows it: what's left in the bottle, lit while it's open
+  const nos = document.createElement('div');
+  nos.className = 'gauge-nos';
+  nos.hidden = true;
+  nos.setAttribute('aria-label', 'Player 2 nitrous left');
+  const nosLabel = document.createElement('span');
+  nosLabel.className = 'gauge-nos-label';
+  nosLabel.textContent = 'NOS';
+  const bottle = document.createElement('span');
+  bottle.className = 'gauge-nos-bottle';
+  const nosFill = document.createElement('span');
+  nosFill.className = 'p2-nos-fill';
+  bottle.append(nosFill);
+  nos.append(nosLabel, bottle);
+  gauge.append(top, speedRow, meter, nos);
   // their camera, as the first player's chooser shows it: the arrows step through the follow cameras (Y on their
   // controller does too)
   const chooser = document.createElement('div');
@@ -168,7 +184,7 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
   divider.className = 'split-divider';
   document.body.append(hud, radarHud, divider);
   const dropRadar = map?.addRadar?.(radarCanvas, null, cm, cs) || (() => {});
-  const shown = { name: '', mph: -1, camera: '' };
+  const shown = { name: '', mph: -1, camera: '', nosLeft: -1, nosLit: false };
 
   log(`[split] player 2 joined, in the ${mode}`);
   return {
@@ -189,6 +205,13 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
       const mph = Math.round(mphExact);
       if (mph !== shown.mph) { shown.mph = mph; speed.textContent = String(mph); }
       fill.style.transform = `scaleX(${Math.min(1, mphExact / (topMph || 80))})`;
+      const bottleNow = cm.activeMode === 'car' ? ent.nos : null;
+      if (nos.hidden !== !bottleNow) nos.hidden = !bottleNow;
+      if (bottleNow) {
+        const left = Math.round(bottleNow.left * 100) / 100, lit = bottleNow.on > 0.1;
+        if (left !== shown.nosLeft) { shown.nosLeft = left; nosFill.style.transform = `scaleX(${left})`; }
+        if (lit !== shown.nosLit) { shown.nosLit = lit; nos.classList.toggle('on', lit); }
+      }
       if (cs.activePresetId !== shown.camera) {
         shown.camera = cs.activePresetId;
         camName.textContent = CAMERA_PRESETS.find((p) => p.id === shown.camera)?.name || '';

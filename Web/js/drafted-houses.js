@@ -181,7 +181,7 @@ export async function buildDraftedHouses(group) {
       const [mx, mz] = toGame(m.x + m.w / 2, m.z + m.d / 2);
       const c = { minX: Math.min(...corners.map((p) => p[0])), maxX: Math.max(...corners.map((p) => p[0])), minZ: Math.min(...corners.map((p) => p[1])), maxZ: Math.max(...corners.map((p) => p[1])),
         minY: (m.base_h || 0) > 0.05 ? y + m.base_h : minG, maxY: y + Math.max(m.wall_h, m.roof.ridge_h || 0, m.roof.high_h || 0), keepsSurvey: true,
-        obb: { cx: mx, cz: mz, hx: m.w / 2, hz: m.d / 2, cs: Math.cos(h.rot), sn: Math.sin(h.rot) } };
+        obb: { cx: mx, cz: mz, hx: m.w / 2, hz: m.d / 2, cs: Math.cos(h.rot), sn: Math.sin(h.rot) }, wall: { look: 'siding' } };
       const roof = roofOf(m, y, toGame, ux, uz);
       if (roof) c.roofs = [roof];
       if (i === 0) c.replaces = b;
@@ -199,5 +199,6 @@ export async function buildDraftedHouses(group) {
   const trees = yard.filter((y) => y.kind === 'tree').length;
   log?.(`drafted houses: ${drawn} used in ${draws} draws; ${weak} graded under ${MIN_GRADE} and ${misfit} that did not fit their block were left as the game draws them; yards: ${trees} trees handed to the tree field, ${yardMade.boxes} fence pieces`);
   group.userData.yard = yard;
-  return { colliders, yard };
+  // (the yards' fence panels, solid to a car and knocked over by a fast one: drafted-yards.js)
+  return { colliders, yard, fences: yardMade.fences };
 }

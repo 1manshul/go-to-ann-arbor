@@ -75,7 +75,10 @@ function fitResources(context, resources) {
 // [ref distance, range] (m) of each animal's call
 // the Cube's clang when a car hits it (the-cube.js), heard across Regents Plaza
 // and a playground swing's chain creaking on its hook (playgrounds.js), heard across the playground
-const STEEL_REACH = { clang: [5, 140], creak: [1.5, 30], backup: [14, 160] };
+// (and the screech of steel on the road, a power line's arc, a sheared pump's vapour and a fence going over)
+const STEEL_REACH = { clang: [5, 140], creak: [1.5, 30], backup: [14, 160], scrape: [5, 110], arc: [8, 220], vent: [3, 50], fence: [3, 70] };
+// the player's own car's pops on the overrun: a crack heard down the street, not only beside the pipes
+const OWN_REACH = { pop: [3, 60] };
 const ANIMAL_REACH = { chatter: [1.5, 30], quack: [3, 70], honk: [6, 150], hiss: [1.2, 18], wingbeat: [2, 40], hawk: [40, 420], snort: [4, 90], coo: [1.2, 22], caw: [6, 160], chirp: [1, 28] };
 
 // Direct sound is muffled behind buildings; the shared reflection path keeps some diffuse sound around corners.
@@ -283,6 +286,7 @@ class CityAudioSystem {
     }
     for (const event of this.events) { event.voice.dispose(true); event.emitter.dispose(); }
     this.events.length = 0;
+    if (this.nosVoice) { this.nosVoice.noise.stop(); for (const n of this.nosVoice.nodes) n.disconnect(); this.nosVoice = null; }
     this.conversations = new WeakMap();
     this.states = new WeakMap();
     this.collisionPairs = new WeakMap();
@@ -398,7 +402,7 @@ class CityAudioSystem {
     const ref0 = crash ? 4 + severity * 8 : kind === 'trainhorn' ? 60 : kind === 'horn' ? 8 : kind === 'talk' || kind === 'shout' ? 2 : 1.8;
     const range0 = crash ? 50 + severity * 110 : kind === 'trainhorn' ? 1200 : kind === 'horn' ? 140 : kind === 'talk' ? 30 : kind === 'shout' ? 55 : kind === 'footstep' ? 22 : 35;
     // the animals (animals.js): a hawk is heard across the Arb, a goose across the pond, a squirrel only near
-    const animal = ANIMAL_REACH[kind] || STEEL_REACH[kind] || BELL_REACH[kind];
+    const animal = ANIMAL_REACH[kind] || STEEL_REACH[kind] || BELL_REACH[kind] || OWN_REACH[kind];
     const ref = animal ? animal[0] : ref0, range = animal ? animal[1] : range0;
     if (Math.hypot(source.x - this.listener.x, source.y - this.listener.y, source.z - this.listener.z) > range) return false;
     if (crash || options.priority) {
@@ -607,14 +611,51 @@ class CityAudioSystem {
     smooth(v.body.frequency, 1800 + Math.min(speed, 35) * 40, now, 0.08);
   }
 
+  // The player's own car, each frame (main.js; null when they aren't driving one): its nitrous (below), and the pops
+  // from its exhaust on the overrun (controllers.js overrun counts them in `pops`), each a crackle from its tail, and
+  // a motorbike's front landing from a wheelie
+  ownCar(car) {
+    const nos = car?.nos, speed = car ? Math.abs(car.speed) : 0;
+    // (the counts are only ever heard rising on the one car: out of it, or into another or a car made over as another
+    // (controllers.js restyleCar), they're taken in as they stand, with no pop, thud or sigh for them)
+    if (!car) { this.nitrous(0, 0, 0, this.lastVented); return; }
+    if (car !== this.ownCarSeen || nos !== this.ownNosSeen) {
+      this.ownCarSeen = car; this.ownNosSeen = nos;
+      this.lastPops = car.pops || 0; this.lastThumps = car.thumps || 0; this.lastVented = nos?.vented || 0;
+    }
+    this.nitrous(nos?.on || 0, speed, nos?.filling ? 1 : 0, nos?.vented || 0);
+    const pops = car.pops || 0;
+    if (pops > this.lastPops && this.ready && this.enabled && this.haveListener
+      && this.context?.state === 'running' && !document.hidden) {
+      const back = (car.boxL || 2.2) + 0.1;
+      // (`back`: the events' update keeps it at the car's tail as the car goes on, at 150 mph as at 30)
+      this.emit('pop', { id: car, x: car.position.x - Math.sin(car.heading) * back, y: car.position.y + 0.4,
+        z: car.position.z - Math.cos(car.heading) * back, back, seed: ++this.collisionSequence },
+      { intensity: 0.7 + Math.random() * 0.3, rowdy: car.popRowdy, priority: true });
+    }
+    this.lastPops = pops;
+    // a motorbike's front coming down from a wheelie (controllers.js wheelie counts them in `thumps`)
+    const thumps = car.thumps || 0;
+    if (thumps > this.lastThumps && this.ready && this.enabled && this.haveListener
+      && this.context?.state === 'running' && !document.hidden) {
+      this.emit('thud', { id: car, x: car.position.x, y: car.position.y + 0.3, z: car.position.z, seed: ++this.collisionSequence },
+        { intensity: 0.35, priority: true });
+    }
+    this.lastThumps = thumps;
+  }
+
   // A car's nitrous, open (`on` 0..1, controllers.js updateCar): the gas's hiss through the lines, under a deeper,
-  // heavier note from the engine as it takes the extra charge. Made the first time it's used
-  nitrous(on, speed) {
+  // heavier note from the engine as it takes the extra charge; and the bottle filling under a gas station's canopy
+  // (`filling`), a soft hiss of gas under pressure, then a short sigh of vapour as it's full (`vented` counts them).
+  // Made the first time it's used
+  nitrous(on, speed, filling = 0, vented = 0) {
     if (!this.ready || !this.context) return;
     const ctx = this.context, now = ctx.currentTime;
+    const ventedNow = vented > (this.lastVented ?? vented);
+    this.lastVented = vented;
     let v = this.nosVoice;
     if (!v) {
-      if (on < 0.02) return;
+      if (on < 0.02 && !filling) return;
       const noise = ctx.createBufferSource();
       noise.buffer = this.resources.noise;
       noise.loop = true;
@@ -628,12 +669,33 @@ class CityAudioSystem {
       const rumble = ctx.createGain(); rumble.gain.value = 0;
       noise.connect(hissHigh).connect(hissBand).connect(hiss).connect(this.mix);
       noise.connect(low).connect(rumble).connect(this.mix);
+      // the fill: a narrower, softer hiss, a little lower, and a slow flutter in it as the valve meters the gas
+      const fillBand = ctx.createBiquadFilter();
+      fillBand.type = 'bandpass'; fillBand.frequency.value = 3400; fillBand.Q.value = 1.6;
+      const fill = ctx.createGain(); fill.gain.value = 0;
+      noise.connect(fillBand).connect(fill).connect(this.mix);
       noise.start(now);
-      v = this.nosVoice = { noise, hiss, rumble, low };
+      v = this.nosVoice = { noise, hiss, rumble, low, fill, fillBand, nodes: [noise, hissHigh, hissBand, hiss, low, rumble, fillBand, fill] };
     }
-    const level = this.enabled && this.context.state === 'running' && !document.hidden ? on : 0;
-    if (level <= 0.02 && v.quiet) return;
-    v.quiet = level <= 0.02;
+    const live = this.enabled && this.context.state === 'running' && !document.hidden;
+    const level = live ? on : 0, fillLevel = live ? filling : 0;
+    if (ventedNow && live) {
+      // the sigh as it's full: the fill's hiss opening up brighter and louder for a moment, then falling away
+      v.fill.gain.cancelScheduledValues(now);
+      v.fill.gain.setTargetAtTime(0.09, now, 0.012);
+      v.fill.gain.setTargetAtTime(0, now + 0.06, 0.09);
+      v.fillBand.frequency.cancelScheduledValues(now);
+      v.fillBand.frequency.setTargetAtTime(5200, now, 0.015);
+      v.fillBand.frequency.setTargetAtTime(2600, now + 0.06, 0.12);
+      v.venting = now + 0.45;
+    }
+    const venting = now < (v.venting || 0);
+    if (level <= 0.02 && fillLevel <= 0 && !venting && v.quiet) return;
+    v.quiet = level <= 0.02 && fillLevel <= 0 && !venting;
+    if (!venting) {
+      smooth(v.fill.gain, fillLevel * (0.032 + 0.006 * Math.sin(now * 19)), now, fillLevel ? 0.08 : 0.06);
+      smooth(v.fillBand.frequency, 3400, now, 0.1);
+    }
     smooth(v.hiss.gain, level * 0.07, now, level > 0.02 ? 0.06 : 0.18);
     smooth(v.rumble.gain, level * (1.1 + Math.min(1, speed / 40) * 0.6), now, level > 0.02 ? 0.1 : 0.25);
     smooth(v.low.frequency, 80 + Math.min(speed, 60) * 0.9, now, 0.2);
@@ -801,7 +863,13 @@ class CityAudioSystem {
         }
         const source = event.follow && (sources.motors.find(s => s.id === event.id) || sources.people.find(s => s.id === event.id));
         if (source) Object.assign(event.position, source);
-        else if (event.kind === 'horn' && event.id.edge) {
+        else if (event.kind === 'pop' && event.position.back && event.id?.position) {
+          // the pops follow the pipes they came from
+          const car = event.id, back = event.position.back;
+          event.position.x = car.position.x - Math.sin(car.heading) * back;
+          event.position.y = car.position.y + 0.4;
+          event.position.z = car.position.z - Math.cos(car.heading) * back;
+        } else if (event.kind === 'horn' && event.id.edge) {
           // Collision horns can belong to traffic outside the nearest motor voices.
           event.position.x = event.id.x;
           event.position.z = event.id.z;

@@ -321,6 +321,8 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     pole?.parts.push(list, list.length);
     list.push(dummy.matrix.clone());
   };
+  // (a post-top light's globe: its list and its place in it, for it to go dark in a blackout, below)
+  const globeOf = (list) => [list, list.length - 1];
 
   const plazaRects = pavedPlazaRects || [];
   const inPlaza = (x, z, m = 1.0) =>
@@ -484,7 +486,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       dummy.updateMatrix();
       own(ornateMatrices);
       dummy.rotation.set(0, 0, 0);
-      streetPointSites.push({ x: lx, y: 4.7, z: lz, color: 0xffe0aa, intensity: 34, dist: 16.0 });
+      streetPointSites.push({ x: lx, y: 4.7, z: lz, color: 0xffe0aa, intensity: 34, dist: 16.0, globe: globeOf(ornateMatrices) });
       lightPools.push(lx, lz, 11);
       continue;
     }
@@ -494,7 +496,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       own(pedPostMatrices);
-      streetPointSites.push({ x: lx, y: 4.02, z: lz, color: 0xffe0aa, intensity: 28, dist: 14.0 });
+      streetPointSites.push({ x: lx, y: 4.02, z: lz, color: 0xffe0aa, intensity: 28, dist: 14.0, globe: globeOf(pedPostMatrices) });
       lightPools.push(lx, lz, 9);
       continue;
     }
@@ -640,6 +642,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
           dummy.updateMatrix();
           own(pedPostMatrices);
           streetPointSites.push({
+            globe: globeOf(pedPostMatrices),
             x: px,
             y: 4.02,
             z: pz,
@@ -671,6 +674,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
           dummy.updateMatrix();
           own(pedPostMatrices);
           streetPointSites.push({
+            globe: globeOf(pedPostMatrices),
             x: px,
             y: 4.02,
             z: pz,
@@ -710,7 +714,13 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   addMatrixArrayInstanced(walkHousingGeo, signalHousingMat, walkBoxMatrices, false);
   addMatrixArrayInstanced(walkPanelGeo, walkSignalGlow, walkBoxMatrices, false);
   addMatrixArrayInstanced(lampHousingGeo, poleMetalMat, lampHeadMatrices, false);
-  addMatrixArrayInstanced(lampLensGeo, lampBulbGlow, lampHeadMatrices, false);
+  // (each lens its own colour, white, so one whose line's come down goes dark with its light: blackout, below)
+  const lampLensMesh = addMatrixArrayInstanced(lampLensGeo, lampBulbGlow, lampHeadMatrices, false);
+  if (lampLensMesh) {
+    const white = new THREE.Color(1, 1, 1);
+    for (let i = 0; i < lampHeadMatrices.length; i++) lampLensMesh.setColorAt(i, white);
+    lampLensMesh.instanceColor.needsUpdate = true;
+  }
   const pedPosts = addMatrixArrayInstanced(pedLampPostGeo, poleMetalMat, pedPostMatrices);
   // ~28k posts: they cast as 4-sided base + shaft (16 triangles instead of 120; scene-culling.js shadow stand-ins)
   if (pedPosts) {
@@ -719,9 +729,17 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       new THREE.CylinderGeometry(0.072, 0.094, 2.85, 4, 1, true).translate(0, 2.275, 0)
     ]);
   }
-  addMatrixArrayInstanced(pedGlobeGeo, pedGlobeGlow, pedPostMatrices, false);
+  // (the globes each their own colour too, white, to go dark in a blackout as the lenses do)
+  const globeMeshes = new Map();
+  globeMeshes.set(pedPostMatrices, addMatrixArrayInstanced(pedGlobeGeo, pedGlobeGlow, pedPostMatrices, false));
   addMatrixArrayInstanced(ornatePostGeo, ornateMetalMat, ornateMatrices);
-  addMatrixArrayInstanced(ornateGlobeGeo, pedGlobeGlow, ornateMatrices, false);
+  globeMeshes.set(ornateMatrices, addMatrixArrayInstanced(ornateGlobeGeo, pedGlobeGlow, ornateMatrices, false));
+  for (const [list, mesh] of globeMeshes) {
+    if (!mesh) continue;
+    const white = new THREE.Color(1, 1, 1);
+    for (let i = 0; i < list.length; i++) mesh.setColorAt(i, white);
+    mesh.instanceColor.needsUpdate = true;
+  }
 
   // (New York's golden-hour 'canyon' sun shafts: none in Ann Arbor, whose downtown has no tower canyons)
 
@@ -1741,7 +1759,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   const cobraCells = indexLights(cobraLampSites);
   const pointCells = indexLights(streetPointSites);
 
-  function nearbyLights(cells, camera, range, active) {
+  function nearbyLights(cells, camera, range, active, now = performance.now() / 1000) {
     const { x: cx, z: cz } = camera.position;
     const cy = camera.position.y - groundHeight(cx, cz); // Lamp: above the ground
     const me = camera.matrixWorld.elements;
@@ -1751,6 +1769,9 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       for (let iz = Math.floor((cz - range) / LIGHT_CELL); iz <= Math.floor((cz + range) / LIGHT_CELL); iz++) {
         for (const s of cells.get(ix + ',' + iz) || []) {
           if (s.out) continue; // its pole was knocked over
+          // its line down (blackout): flickering, then dark a while
+          s._dim = s.dark ? darkLevel(s, darkClock) : 1;
+          if (s._dim <= 0) continue;
           const dx = s.x - cx, dz = s.z - cz;
           const d2 = dx * dx + dz * dz + cy * cy;
           if (d2 > range * range) continue;
@@ -1774,8 +1795,121 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     return t * t * (3 - 2 * t);
   }
 
+  // Blackouts: a utility pole knocked down (utility-poles.js) takes the power off the streetlights along its lines and
+  // a pole or two on: each flickers for a fraction of a second as the lines go, then is dark, its lens and the pool of
+  // light under it with it, for 15 to 30 s before it comes back on. `lines`: [ax, az, bx, bz, ...] the wires' spans
+  // (as far as the far side of a wide avenue's lights from the poles along its curb)
+  const DARK_REACH = 18;
+  // the blackouts' own clock, run by the game's frames (update's `dt`), so a pause or a slow frame holds the flicker
+  let darkClock = 0;
+  const darkened = [];
+  const cobraLens = lampLensMesh && cobraLampSites.length === lampHeadMatrices.length;
+  // how lit a site in a blackout is now: 0 dark, 1 on, between while it flickers
+  function darkLevel(s, now) {
+    const d = s.dark, e = now - d.at;
+    if (e < 0) return 1;
+    if (e < d.flick) {
+      // stutters out: on and off, mostly off by the end
+      const f = Math.sin(e * 61 + d.seed) + Math.sin(e * 23.7 + d.seed * 2.3);
+      return f > (e / d.flick) * 1.6 - 0.4 ? 0.35 + 0.65 * Math.abs(Math.sin(e * 140 + d.seed)) : 0;
+    }
+    if (e < d.flick + d.off) return 0;
+    // back on: a stutter, then steady
+    const b = e - d.flick - d.off;
+    return b < 0.25 ? (Math.sin(b * 90 + d.seed) > 0 ? 0.6 : 0) : 1;
+  }
+  const lensColor = new THREE.Color(), zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
+  // a pool of light under two lights or more goes dark while any of them is, and comes back as it was (`poolBase`,
+  // taken as it first goes) once none is; one under a light knocked over (lightsOut) stays dark
+  const poolDark = new Map(), poolBase = new Map(), poolOut = new Set();
+  const setInst = (mesh, i, mat, col) => {
+    while (mesh.userData.movedTo?.[i]) [mesh, i] = mesh.userData.movedTo[i];
+    if (mat) { mesh.setMatrixAt(i, mat); mesh.instanceMatrix.needsUpdate = true; }
+    if (col && mesh.instanceColor) { mesh.setColorAt(i, col); mesh.instanceColor.needsUpdate = true; }
+  };
+  const getInst = (mesh, i, out) => {
+    while (mesh.userData.movedTo?.[i]) [mesh, i] = mesh.userData.movedTo[i];
+    return mesh.getMatrixAt(i, out);
+  };
+  // shows a site in a blackout as lit `level`: its lens dimmed and its pool of light gone while it's dark
+  function showDark(s, level) {
+    const lit = level > 0.3;
+    if (s.dark.shown === lit) return;
+    s.dark.shown = lit;
+    if (s.lens != null) setInst(lampLensMesh, s.lens, null, lensColor.setScalar(lit ? 1 : 0.16));
+    const globe = s.globe && globeMeshes.get(s.globe[0]);
+    if (globe) setInst(globe, s.globe[1], null, lensColor.setScalar(lit ? 1 : 0.16));
+    for (const k of s.dark.pools) {
+      const was = poolDark.get(k) || 0;
+      if (!lit) {
+        if (!was && !poolOut.has(k)) {
+          if (!poolBase.has(k)) poolBase.set(k, getInst(poolMesh, k, new THREE.Matrix4()) ?? null);
+          setInst(poolMesh, k, zeroM, null);
+        }
+        poolDark.set(k, was + 1);
+      } else if (was) {
+        poolDark.set(k, was - 1);
+        if (was === 1 && !poolOut.has(k) && poolBase.get(k)) setInst(poolMesh, k, poolBase.get(k), null);
+      }
+    }
+  }
+  // (`from`: where the pole went down, the lights nearest it going first)
+  function blackout(lines, from = null) {
+    if (!lines?.length) return 0;
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let i = 0; i < lines.length; i += 2) {
+      x0 = Math.min(x0, lines[i]); x1 = Math.max(x1, lines[i]); z0 = Math.min(z0, lines[i + 1]); z1 = Math.max(z1, lines[i + 1]);
+    }
+    const near = (x, z) => {
+      for (let i = 0; i < lines.length; i += 4) {
+        const ax = lines[i], az = lines[i + 1], ex = lines[i + 2] - ax, ez = lines[i + 3] - az;
+        const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / (ex * ex + ez * ez || 1)));
+        if (Math.hypot(x - ax - ex * t, z - az - ez * t) < DARK_REACH) return true;
+      }
+      return false;
+    };
+    const now = darkClock;
+    let n = 0;
+    for (const [cells, cobra] of [[cobraCells, true], [pointCells, false]]) {
+      for (let ix = Math.floor((x0 - DARK_REACH) / LIGHT_CELL); ix <= Math.floor((x1 + DARK_REACH) / LIGHT_CELL); ix++) {
+        for (let iz = Math.floor((z0 - DARK_REACH) / LIGHT_CELL); iz <= Math.floor((z1 + DARK_REACH) / LIGHT_CELL); iz++) {
+          for (const s of cells.get(ix + ',' + iz) || []) {
+            if (s.out || !near(s.x, s.z)) continue;
+            if (cobra && cobraLens && s.lens == null) s.lens = cobraLampSites.indexOf(s);
+            const pools = [];
+            for (let k = 0; poolMesh && k < lightPools.length; k += 3) {
+              if (Math.hypot(lightPools[k] - s.x, lightPools[k + 1] - s.z) > 4.5) continue;
+              pools.push(k / 3);
+            }
+            if (s.dark) showDark(s, 1);
+            // (the nearer the pole, the sooner it goes: down the line from it at about 250 m/s)
+            const far = from ? Math.hypot(s.x - from.x, s.z - from.z) : 0;
+            s.dark = { at: now + far / 250 + Math.random() * 0.05, flick: 0.2 + Math.random() * 0.4, off: 15 + Math.random() * 15, seed: Math.random() * 10, pools, shown: true };
+            if (!darkened.includes(s)) darkened.push(s);
+            n++;
+          }
+        }
+      }
+    }
+    return n;
+  }
+  function updateDark() {
+    const now = darkClock;
+    // (by day the lamps are off anyway: their lenses and pools left as they are, the blackout running on unseen)
+    const day = (cityUniforms.uInteriorGlow.value - 0.36) * 1.15 <= 0.001;
+    for (let i = darkened.length - 1; i >= 0; i--) {
+      const s = darkened[i];
+      if (s.out) { showDark(s, 0); s.dark = null; darkened.splice(i, 1); continue; }
+      const level = darkLevel(s, now);
+      showDark(s, day ? 1 : level);
+      if (now - s.dark.at > s.dark.flick + s.dark.off + 0.3) { showDark(s, 1); s.dark = null; darkened.splice(i, 1); }
+    }
+  }
+
   // `camera2`: the second player's in split screen, whose trees are planted and detailed from where they are too
-  function update(camera, camera2 = null) {
+  function update(camera, camera2 = null, dt = 1 / 60) {
+    darkClock += dt;
+    if (darkened.length) updateDark();
     if (!camera) return;
     treeField.update(camera.position, camera2?.position ?? null);
     // without the clustered lighting main.js takes every small light out of the scene: nothing left to place
@@ -1809,7 +1943,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       spot.position.set(s.x, s.g + s.y, s.z);
       spot.target.position.set(s.tx, s.g, s.tz);
       spot.target.updateMatrixWorld();
-      spot.intensity = 88.0 * lampScale * fade;
+      spot.intensity = 88.0 * lampScale * fade * s._dim;
     }
     for (let i = spotUsed; i < STREETLIGHT_SPOT_POOL; i++) {
       streetlightSpotPool[i].intensity = 0;
@@ -1830,7 +1964,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       s.g ??= groundHeight(s.x, s.z);
       pt.position.set(s.x, s.g + s.y, s.z);
       pt.distance = s.dist;
-      pt.intensity = s.intensity * lampScale * fade;
+      pt.intensity = s.intensity * lampScale * fade * s._dim;
     }
     for (let i = ptUsed; i < STREET_POINT_POOL; i++) {
       streetPointPool[i].intensity = 0;
@@ -1856,6 +1990,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     }
     for (let k = 0; poolMesh && k < lightPools.length; k += 3) {
       if (Math.hypot(lightPools[k] - p.x, lightPools[k + 1] - p.z) > 4.5) continue;
+      poolOut.add(k / 3); // (not lit again as a blackout ends)
       let mesh = poolMesh, i = k / 3;
       while (mesh.userData.movedTo?.[i]) [mesh, i] = mesh.userData.movedTo[i];
       mesh.setMatrixAt(i, pm0);
@@ -1911,7 +2046,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     furnSites[kind].forEach((t, i) => obstacles.push({ x: t.x, z: t.z, r, kind, height,
       ...(furnMeshes[kind] ? { parts: [furnMeshes[kind], i] } : { fixed: true }) }));
   }
-  return { group, footprints, signalClock, signalIntersections, audioSignals, treeField, obstacles, update, canopy };
+  return { group, footprints, signalClock, signalIntersections, audioSignals, treeField, obstacles, update, canopy, blackout };
 }
 
 export { buildStreetDetails, createTrafficSignalLensMaterial };

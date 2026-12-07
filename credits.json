@@ -5,12 +5,6 @@
       "name": "New York",
       "starter": "newyork",
       "url": "https://github.com/lampdotdev/newyork"
-    },
-    {
-      "commit": "dc896d3d93cd89a281c62ea9ecff6e9dde44e09b",
-      "name": "Go To Ann Arbor",
-      "url": "https://github.com/mrubens/go-to-ann-arbor",
-      "wish": "3DF4E397-D414-4837-8390-3F7946A6D12D"
     }
   ],
   "upstream": [

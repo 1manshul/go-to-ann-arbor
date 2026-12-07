@@ -285,7 +285,7 @@ function fender(parts, x, y, z, r, w, hex, from = 0, to = Math.PI) {
 
 // a tandem-axle dump truck, the kind Ann Arbor's paving contractors run: a conventional cab behind a long hood,
 // a ribbed steel box with a cab shield, its load heaped in it; facing +z, about 9 m long
-function dumpTruckGeo(withTyres = true) {
+function dumpTruckGeo(withTyres = true, load = 0x4e3c2b) {
   const tyre = withTyres ? tyreAt : () => {};
   const P = 0xd9531e, P2 = 0xb8441a, CH = 0xd8dadc, DK = 0x2b2c2e, GL = 0x1d272d;
   const parts = [];
@@ -343,8 +343,9 @@ function dumpTruckGeo(withTyres = true) {
   for (const sx of [-1, 1]) parts.push(box(0.2, 0.2, 0.12, DK, sx * 1.05, 2.86, z0 - 0.1));
   parts.push(box(2.3, 0.1, 0.1, P2, 0, 1.7, z0 - 0.1));
   // the load, heaped
-  parts.push(earthy(piece(moundGeo(2.7, 2.24, 0.7, 5.1), 0x4e3c2b, 0, 2.6, zc)));
-  { const c = []; clods(c, 5.1, 2.0, 0.65, 4.8, 18, 0x4a3828); for (const g of c) { g.translate(0, 2.6, zc); parts.push(g); } }
+  // (or a snowplow's salt, special-vehicles.js)
+  parts.push(earthy(piece(moundGeo(2.7, 2.24, 0.7, 5.1), load, 0, 2.6, zc)));
+  { const c = []; clods(c, 5.1, 2.0, 0.65, 4.8, 18, load === 0x4e3c2b ? 0x4a3828 : load); for (const g of c) { g.translate(0, 2.6, zc); parts.push(g); } }
   // the hoist ram under the box's front
   ram(parts, [0, 1.0, 1.4], [0, 1.5, 0.75], 0.11, DK);
   // tandem rear: dual tyres, flat fenders, mud flaps, tail lamps

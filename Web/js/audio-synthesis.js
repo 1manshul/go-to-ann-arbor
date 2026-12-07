@@ -1,4 +1,4 @@
-import { CAR_RATIOS, BUS_RATIOS, newGearState, shiftGear, engineRPM } from './gearbox.js';
+import { CAR_RATIOS, BUS_RATIOS, FAST_RATIOS, newGearState, shiftGear, engineRPM } from './gearbox.js';
 // Shared procedural audio and continuously running, mono vehicle voices. Spatial placement and overall mixing
 // belong to the caller; every source and processing node created by a voice is released by dispose().
 
@@ -37,17 +37,20 @@ function normalizeLoop(buffer, rms, ceiling = 0.9) {
   return buffer;
 }
 
-function combustionBuffers(context, cylinders, diesel, seed) {
+// `shape` (the fast cars' engines): the exhaust's ring (`resonance`, Hz) and how fast each pulse dies (`decay`, s), the
+// rpm of the high bank, and `bank`, each firing's loudness in turn round the cycle (a cross-plane V8's two banks
+// firing unevenly into their own pipes: its lope)
+function combustionBuffers(context, cylinders, diesel, seed, shape = {}) {
   const rate = context.sampleRate;
   const referenceRPM = 1200;
-  const highReferenceRPM = diesel ? 2400 : 3600;
+  const highReferenceRPM = shape.high || (diesel ? 2400 : 3600);
   const cycles = 20; // Twenty complete four-stroke cycles, not a single repeating waveform.
   const mechanical = context.createBuffer(1, Math.round(cycles * 120 / referenceRPM * rate), rate);
   const random = randomSequence(seed);
   const cylinderStrength = Array.from({ length: cylinders }, () => 0.83 + random() * 0.34);
   const cylinderDelay = Array.from({ length: cylinders }, () => (random() - 0.5) * 0.035);
-  const resonance = (diesel ? 93 : cylinders === 6 ? 118 : 145) * (0.97 + random() * 0.06);
-  const duration = Math.round(rate * (diesel ? 0.062 : 0.048));
+  const resonance = (shape.resonance || (diesel ? 93 : cylinders === 6 ? 118 : 145)) * (0.97 + random() * 0.06);
+  const duration = Math.round(rate * (shape.length || (diesel ? 0.062 : 0.048)));
 
   function exhaustBuffer(rpm, clatter) {
     const length = Math.round(cycles * 120 / rpm * rate);
@@ -60,8 +63,8 @@ function combustionBuffers(context, cylinders, diesel, seed) {
       const cylinder = firing % cylinders;
       let index = Math.round((firing + cylinderDelay[cylinder] + (timing() - 0.5) * 0.012) * interval);
       index = (index + length) % length;
-      const strength = cylinderStrength[cylinder] * (0.92 + timing() * 0.16);
-      const decay = (diesel ? 0.019 : 0.012) * (0.95 + timing() * 0.1);
+      const strength = cylinderStrength[cylinder] * (0.92 + timing() * 0.16) * (shape.bank ? shape.bank[firing % shape.bank.length] : 1);
+      const decay = (shape.decay || (diesel ? 0.019 : 0.012)) * (0.95 + timing() * 0.1);
       let lowNoise = 0;
       for (let i = 0; i < duration; i++) {
         const t = i / rate;
@@ -262,17 +265,34 @@ export function createSynthResources(context) {
     }
   }
 
+  // the fast cars' engines, made the first time one is heard: a cross-plane V8 (the muscle car's and the grand
+  // tourer's), its banks' uneven beat in a deep, slow ring; a high-revving V10 (the supercar's and the sports car's),
+  // tight and bright; and a turbocharged four (the hot hatch's), a hard, short bark
+  const fast = {
+    v8: () => combustionBuffers(context, 8, false, 0x76386c6f, { resonance: 88, decay: 0.017, length: 0.06, bank: [1, 0.58, 0.62, 1, 0.55, 0.95, 1, 0.6] }),
+    exotic: () => combustionBuffers(context, 10, false, 0x65786f74, { resonance: 170, decay: 0.008, length: 0.038, high: 5600 }),
+    turbo4: () => combustionBuffers(context, 4, false, 0x74726234, { resonance: 150, decay: 0.009, length: 0.042, high: 4000 }),
+    // the roadster's free-revving four, a crisper, livelier rasp than the sedan's; the sport bike's inline four, a
+    // smooth, tight howl (each pitched no higher than the sedan's: the ring and the shorter pulses make them bright)
+    na4: () => combustionBuffers(context, 4, false, 0x6e613461, { resonance: 132, decay: 0.01, length: 0.044, high: 4200 }),
+    inline4: () => combustionBuffers(context, 4, false, 0x69346d63, { resonance: 158, decay: 0.008, length: 0.036, high: 4800 })
+  };
   const wave = (harmonics) => context.createPeriodicWave(new Float32Array(harmonics.length), new Float32Array(harmonics));
   const helicopter = rotorBuffers(context);
-  return {
-    noise,
-    impulse,
-    combustion: {
+  const combustion = {
       sedan: combustionBuffers(context, 4, false, 0x73656461),
       suv: combustionBuffers(context, 6, false, 0x73757631),
       bus: combustionBuffers(context, 6, true, 0x64696573),
       moto: combustionBuffers(context, 2, false, 0x6d6f746f)
-    },
+  };
+  for (const kind in fast) {
+    let made = null;
+    Object.defineProperty(combustion, kind, { get: () => made ??= fast[kind](), enumerable: true });
+  }
+  return {
+    noise,
+    impulse,
+    combustion,
     rotor: helicopter.rotor,
     rotorEnvelope: helicopter.envelope,
     turbine: turbineBuffer(context),
@@ -300,7 +320,7 @@ function smoothParameter(parameter, timeConstant = 0.07, epsilon = 0.0001, snapI
 }
 
 export function createMotorVoice(context, resources, kind, output) {
-  if (!['sedan', 'suv', 'moto', 'bus', 'truck', 'helicopter', 'cyclist', 'electric', 'siren'].includes(kind)) {
+  if (!['sedan', 'suv', 'moto', 'bus', 'truck', 'helicopter', 'cyclist', 'electric', 'siren', 'v8', 'exotic', 'turbo4', 'na4', 'inline4'].includes(kind)) {
     throw new RangeError(`Unknown motor voice: ${kind}`);
   }
   const nodes = [];
@@ -344,16 +364,63 @@ export function createMotorVoice(context, resources, kind, output) {
   mix.connect(output);
   let render;
 
-  if (kind === 'sedan' || kind === 'suv' || kind === 'moto' || kind === 'bus' || kind === 'truck') {
+  if (kind === 'sedan' || kind === 'suv' || kind === 'moto' || kind === 'bus' || kind === 'truck' || kind === 'v8' || kind === 'exotic' || kind === 'turbo4'
+    || kind === 'na4' || kind === 'inline4') {
     // Lamp: a truck (the road work's dump truck, the excavator, the airstairs truck) is the bus's diesel, turning
     // lower, with more of its clatter and a heavier rumble
     const truck = kind === 'truck';
     const bus = kind === 'bus' || truck;
-    const suv = kind === 'suv';
+    const v8 = kind === 'v8', exotic = kind === 'exotic', turbo = kind === 'turbo4', na4 = kind === 'na4', inline4 = kind === 'inline4';
+    const suv = kind === 'suv' || v8;
     const sound = resources.combustion[truck ? 'bus' : kind];
     const bankRatio = sound.highExhaust.duration / sound.exhaust.duration;
-    const idle = truck ? 560 : bus ? 620 : suv ? 710 : kind === 'moto' ? 1050 : 780;
-    const ratios = bus ? BUS_RATIOS : CAR_RATIOS;
+    const idle = truck ? 560 : bus ? 620 : v8 ? 680 : suv ? 710 : kind === 'moto' || inline4 ? 1050 : exotic ? 700 : turbo || na4 ? 820 : 780;
+    // the exotic revs on a little past where the gearbox's dial stops (its revs worked out as a sedan's, then raised a
+    // tenth: any more and it screams thin rather than sings)
+    const revs = exotic ? 1.1 : 1;
+    // the V8's beat a little slow and uneven at the bottom of the range (its cam), and louder and lower through it all
+    const lopeDepth = v8 ? 0.05 : 0;
+    const loud = v8 ? 1.25 : exotic ? 1.25 : turbo ? 1.05 : na4 || inline4 ? 1.1 : 1;
+    // the turbo: its whistle as it spools, a rush of air through the intake under boost, and the blow-off valve's
+    // chirp and sigh as the throttle shuts on boost (or between gears)
+    let spool = 0, lastLoad = 0, sinceLoad = 9;
+    let whistleRate, whistleLevel, rushLevel, rushCutoff, blow;
+    if (turbo) {
+      const whistle = oscillator('sine', 3000);
+      const whistleGain = gain();
+      whistle.connect(whistleGain).connect(mix);
+      const rush = loop();
+      const rushBand = filter('bandpass', 2400, 0.9);
+      const rushGain = gain();
+      rush.connect(rushBand).connect(rushGain).connect(mix);
+      const valve = loop();
+      const valveBand = filter('bandpass', 3800, 2.2);
+      const valveGain = gain();
+      valve.connect(valveBand).connect(valveGain).connect(mix);
+      const chirp = oscillator('triangle', 2600);
+      const chirpGain = gain();
+      chirp.connect(chirpGain).connect(mix);
+      whistleRate = smoothParameter(whistle.frequency, 0.12, 1);
+      whistleLevel = smoothParameter(whistleGain.gain, 0.1);
+      rushLevel = smoothParameter(rushGain.gain, 0.12);
+      rushCutoff = smoothParameter(rushBand.frequency, 0.12, 1);
+      // (a blow-off over the tail of the last one rises from where that one had got to, never cut to nothing first:
+      // a click; and pitched by the doppler as the rest of the engine is)
+      blow = (now, size, doppler = 1) => {
+        for (const p of [valveGain.gain, valveBand.frequency, chirpGain.gain, chirp.frequency]) {
+          if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(now); else { p.cancelScheduledValues(now); p.setValueAtTime(p.value, now); }
+        }
+        valveGain.gain.linearRampToValueAtTime(0.11 * size, now + 0.012);
+        valveGain.gain.setTargetAtTime(0, now + 0.03, 0.11);
+        valveBand.frequency.setValueAtTime(4600 * doppler, now);
+        valveBand.frequency.exponentialRampToValueAtTime(1700 * doppler, now + 0.35);
+        chirpGain.gain.linearRampToValueAtTime(0.018 * size, now + 0.008);
+        chirpGain.gain.setTargetAtTime(0, now + 0.02, 0.025);
+        chirp.frequency.setValueAtTime(3300 * doppler, now);
+        chirp.frequency.exponentialRampToValueAtTime(1900 * doppler, now + 0.09);
+      };
+    }
+    const ratios = bus ? BUS_RATIOS : v8 || exotic ? FAST_RATIOS : CAR_RATIOS;
     const box = newGearState();
     let rpm = idle, throttle = 0, previousTime = -1;
     const exhaust = loop(sound.exhaust);
@@ -395,7 +462,25 @@ export function createMotorVoice(context, resources, kind, output) {
       const targetRPM = engineRPM(box, speed, throttle, ratios, idle, bus);
       // The playback-rate ramps provide the short RPM fall on an upshift; do not soften it twice.
       rpm = first || upshift ? targetRPM : rpm + (targetRPM - rpm) * (1 - Math.exp(-dt / (targetRPM > rpm ? 0.12 : 0.075)));
-      const pitch = (0.97 + variation * 0.06) * doppler * (truck ? 0.86 : 1);
+      if (turbo) {
+        // the boost builds with the revs under throttle, slowly (its lag), and is dumped at once when it shuts
+        const want = load * clamp((rpm - 1800) / 2600, 0, 1);
+        const boosted = spool;
+        spool += (want - spool) * (1 - Math.exp(-dt / (want > spool ? 0.55 : 0.12)));
+        // (shut from over half within about a quarter second, so a trigger eased off blows off as a key let go does)
+        const shut = load < 0.2 && lastLoad >= 0.2 && sinceLoad < 0.3;
+        if (boosted > 0.4 && (shut || upshift)) blow(now, Math.min(1, boosted * (upshift ? 0.6 : 1.1)), doppler);
+        if (upshift) spool *= 0.5;
+        else if (load < 0.2) spool *= 0.3;
+        whistleRate((2600 + spool * 4200 + rpm * 0.2) * doppler, now);
+        whistleLevel(spool * spool * 0.012, now);
+        rushLevel(spool * 0.05, now);
+        rushCutoff((1800 + spool * 1600) * doppler, now);
+      }
+      sinceLoad = load > 0.55 ? 0 : sinceLoad + dt;
+      lastLoad = load;
+      const lope = lopeDepth ? 1 + lopeDepth * clamp(1 - (rpm - idle) / 1400, 0, 1) * Math.sin(now * 9.3 + variation * 6) : 1;
+      const pitch = (0.97 + variation * 0.06) * doppler * (truck ? 0.86 : v8 ? 0.94 : 1) * revs * lope;
       const effort = Math.min(1, throttle + speed * 0.005);
       const rolling = Math.min(1.35, speed / 28);
       exhaustRate(rpm / sound.referenceRPM * pitch, now);
@@ -407,13 +492,13 @@ export function createMotorVoice(context, resources, kind, output) {
       lowBankLevel(Math.cos(blend * Math.PI / 2), now);
       highBankLevel(Math.sin(blend * Math.PI / 2), now);
       mechanicalRate(rpm / sound.referenceRPM * pitch, now);
-      const cutoff = (bus ? 480 : 650) + rpm * 0.24;
-      const exhaustIdle = truck ? 0.2 : bus ? 0.16 : suv ? 0.13 : 0.11;
+      const cutoff = (bus ? 480 : 650) + rpm * (exotic ? 0.3 : v8 ? 0.2 : na4 || inline4 ? 0.27 : 0.24);
+      const exhaustIdle = (truck ? 0.2 : bus ? 0.16 : suv ? 0.13 : 0.11) * loud;
       const mechanicalIdle = truck ? 0.16 : bus ? 0.10 : 0.03;
       if (upshift) {
         const unloaded = Math.min(effort, 0.06);
         exhaustCutoff(cutoff + unloaded * (bus ? 1400 : 1800), now, 0.012);
-        exhaustLevel(exhaustIdle + unloaded * (bus ? 0.22 : 0.26), now, 0.012);
+        exhaustLevel(exhaustIdle + unloaded * (bus ? 0.22 : 0.26) * loud, now, 0.012);
         mechanicalLevel(mechanicalIdle + unloaded * (bus ? 0.15 : 0.085), now, 0.012);
       }
       // Schedule unloading and recovery on the audio clock. Updates during the shift can revise
@@ -421,7 +506,7 @@ export function createMotorVoice(context, resources, kind, output) {
       const loadTime = Math.max(now, box.shiftUntil);
       const recovery = now < box.shiftUntil ? 0.045 : undefined;
       exhaustCutoff(cutoff + effort * (bus ? 1400 : 1800), loadTime, recovery);
-      exhaustLevel(exhaustIdle + effort * (bus ? 0.22 : 0.26), loadTime, recovery);
+      exhaustLevel(exhaustIdle + effort * (bus ? 0.22 : 0.26) * loud, loadTime, recovery);
       mechanicalFrequency(((bus ? 1050 : 1250) + rpm * 0.12) * doppler, now);
       mechanicalLevel(mechanicalIdle + effort * (bus ? 0.15 : 0.085), loadTime, recovery);
       // Keep tire noise low and soft; its level follows road speed, not throttle release.

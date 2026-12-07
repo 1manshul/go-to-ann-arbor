@@ -96,10 +96,11 @@ function buildKayakLaunches(group) {
   const place = (i, shown) => {
     const s = sites[i];
     // lying with the bank's slope under it (front-higher pitch and right-higher roll, as three.js turns them)
-    const [pitch, roll] = groundTilt(s.x, s.z, s.yaw, 3.4, 0.6);
+    // (one adrift on the river level on the water, sitting in it)
+    const [pitch, roll] = s.adrift ? [0, 0] : groundTilt(s.x, s.z, s.yaw, 3.4, 0.6);
     e.set(-pitch, s.yaw, -roll, 'YXZ');
     q.setFromEuler(e);
-    p.set(s.x, groundHeight(s.x, s.z) - 0.04, s.z);
+    p.set(s.x, s.adrift ? waterLevel(s.x, s.z) - 0.06 : groundHeight(s.x, s.z) - 0.04, s.z);
     m.compose(p, q, shown ? one : zero);
     s.body.setMatrixAt(s.slot, m);
     s.cockpit.setMatrixAt(s.slot, m);
@@ -115,9 +116,33 @@ function buildKayakLaunches(group) {
     group.add(mesh);
   }
 
+  // kayaks thrown off cars' roofs into the river (car-cargo.js), afloat where they came to rest: got into as these are
+  const ADRIFT = 8;
+  let adrift = null;
+  function adopt(x, z, yaw, hex) {
+    if (riverDepth(x, z) <= 0.2) return false;
+    if (!adrift) {
+      adrift = { body: new THREE.InstancedMesh(hullGeo, mat, ADRIFT), cockpit: new THREE.InstancedMesh(cockpitGeo, cockpitMat, ADRIFT), n: 0 };
+      adrift.body.name = 'AdriftKayaks';
+      adrift.body.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(ADRIFT * 3).fill(1), 3);
+      for (const k of [adrift.body, adrift.cockpit]) { k.count = ADRIFT; k.frustumCulled = false; for (let j = 0; j < ADRIFT; j++) k.setMatrixAt(j, new THREE.Matrix4().makeScale(0, 0, 0)); group.add(k); }
+    }
+    // (past eight, the first let go of: put in the slot of the oldest)
+    const slot = adrift.n++ % ADRIFT;
+    const old = sites.findIndex((s) => s.adrift && s.slot === slot);
+    if (old >= 0) { if (taken === old) taken = -1; sites.splice(old, 1); if (taken > old) taken--; }
+    const water = { x, z };
+    sites.push({ x, z, yaw, water, color: hex, name: 'the river', adrift: true, body: adrift.body, cockpit: adrift.cockpit, slot });
+    adrift.body.setColorAt(slot, color.setHex(hex));
+    adrift.body.instanceColor.needsUpdate = true;
+    place(sites.length - 1, true);
+    return true;
+  }
+
   let taken = -1;
   return {
-    count: sites.length,
+    get count() { return sites.length; },
+    adopt,
     // the beached kayak within `reach` of (x, z), or null
     nearest(x, z, reach) {
       let best = null, bd = reach * reach;
@@ -137,13 +162,26 @@ function buildKayakLaunches(group) {
       if (taken >= 0) place(taken, true);
       taken = i;
       place(i, false);
-      return { x: s.water.x, z: s.water.z, y: waterLevel(s.water.x, s.water.z) };
+      // (one thrown off a car's roof keeps its own color: controllers.js dressBoat)
+      return { x: s.water.x, z: s.water.z, y: waterLevel(s.water.x, s.water.z), hex: s.adrift ? s.color : null };
     },
     // another boat taken (or the game started over): the one taken goes back on its bank
     release() {
       if (taken < 0) return;
       place(taken, true);
       taken = -1;
+    },
+    // the kayaks thrown into the river let go of (Reset game: main.js)
+    clearAdrift() {
+      if (!adrift) return;
+      const keep = sites[taken];
+      for (let i = sites.length - 1; i >= 0; i--) if (sites[i].adrift) sites.splice(i, 1);
+      taken = keep && !keep.adrift ? sites.indexOf(keep) : -1;
+      for (const k of [adrift.body, adrift.cockpit]) {
+        for (let j = 0; j < ADRIFT; j++) k.setMatrixAt(j, m.makeScale(0, 0, 0));
+        k.instanceMatrix.needsUpdate = true;
+      }
+      adrift.n = 0;
     }
   };
 }

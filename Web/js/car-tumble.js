@@ -24,7 +24,9 @@ const TUMBLE_BODY = {
   suv: { h: 0.72, b: 0.55, size: [1.95, 1.8, 4.9], k: [1.28, 1.36, 0.7] },
   pickup: { h: 0.76, b: 0.6, size: [2.0, 1.9, 5.8], k: [1.55, 1.62, 0.72] },
   van: { h: 0.82, b: 0.58, size: [2.0, 2.1, 5.4], k: [1.45, 1.5, 0.76] },
-  minivan: { h: 0.66, b: 0.5, size: [1.95, 1.75, 5.1], k: [1.32, 1.4, 0.68] }
+  minivan: { h: 0.66, b: 0.5, size: [1.95, 1.75, 5.1], k: [1.32, 1.4, 0.68] },
+  // (the trail buggy: wide on its long arms, its weight low in its floor pan, its cage light: special-vehicles.js)
+  buggy: { h: 0.62, b: 0.5, size: [2.3, 1.9, 4.3], k: [1.1, 1.18, 0.66] }
 };
 const tumbleBody = (kind) => TUMBLE_BODY[kind] || (/^(evsuv|evhatch|evsedan)$/.test(kind) ? { ...TUMBLE_BODY.suv, h: 0.6 }
   : /^(evpickup|wedgetruck)$/.test(kind) ? { ...TUMBLE_BODY.pickup, h: 0.66 } : TUMBLE_BODY.sedan);
@@ -36,6 +38,11 @@ const SHOVE_GRIP = 1.45;
 // A crash that changes the player's car's speed by more than this (m/s, about 27 mph) is played out (controllers.js),
 // and one that changes a parked car's or one in traffic's by more than this (about 16 mph)
 const TUMBLE_DV = 12, OTHER_TUMBLE_DV = 7;
+
+// What a tumbling car sets off around it, set by main.js: `scrape(x, y, z, vx, vy, vz, n)`, sparks where its body (not
+// a wheel) slides on the ground faster than SCRAPE_SPEED (wire-sparks.js)
+const tumbleHooks = { scrape: null };
+const SCRAPE_SPEED = 4;
 
 const _R = new THREE.Matrix3(), _M = new THREE.Matrix4(), _D = new THREE.Matrix3(), _Rt = new THREE.Matrix3(), _I = new THREE.Matrix3();
 // The inverse of the car's inertia, turned as it is now (world axes; unit mass)
@@ -113,6 +120,8 @@ function stepTumble(T, dt, ground, curb, right = true, rock = 0) {
     return T.settle.t >= 1 ? 'righted' : 'moving';
   }
   const n = 4, h = dt / n, r = _r;
+  // (the fastest body corner sliding on the ground this step, for its sparks)
+  let scrape = 0, sx = 0, sy = 0, sz = 0, svx = 0, svz = 0;
   // an impulse j along unit direction d at offset r: its share of the speed and the turn
   const apply = (j, d, Iinv) => {
     T.v.addScaledVector(d, j);
@@ -160,6 +169,7 @@ function stepTumble(T, dt, ground, curb, right = true, rock = 0) {
             // and a little rolling drag along it
             if (Math.abs(f) > 1e-3) { _d.set(_f.x, 0, _f.z).normalize().multiplyScalar(-Math.sign(f)); apply(Math.min(0.03 * jn, Math.abs(f) / along(_d, Iinv)), _d, Iinv); }
           } else {
+            if (sp > scrape) { scrape = sp; sx = _c.x; sy = g; sz = _c.z; svx = _vp.x; svz = _vp.z; }
             _d.copy(_vp).multiplyScalar(-1 / sp);
             apply(Math.min(0.55 * jn, sp / along(_d, Iinv)), _d, Iinv);
           }
@@ -172,6 +182,7 @@ function stepTumble(T, dt, ground, curb, right = true, rock = 0) {
     T.lift = Math.max(T.lift, lift);
     T.now = lift; T.clear = clear;
   }
+  if (scrape > SCRAPE_SPEED && tumbleHooks.scrape) tumbleHooks.scrape(sx, sy + 0.03, sz, svx, 0, svz, Math.min(5, 1 + Math.round(scrape * dt * 6)));
   _u.set(0, 1, 0).applyQuaternion(T.q);
   if (!T.big && (T.lift > 0.5 || _u.y < 0.6)) T.big = true;
   // back down on all four wheels and steady, not sliding across: a car again
@@ -211,4 +222,4 @@ function headingOf(T) {
   return Math.atan2(_f.x, _f.z);
 }
 
-export { TUMBLE_DV, OTHER_TUMBLE_DV, SHOVE_GRIP, TUMBLE_BODY, TRIP_GRIP, tumbleBody, createTumble, kickTumble, pushTumble, stepTumble, poseOf, tumbleMatrix, headingOf };
+export { tumbleHooks, TUMBLE_DV, OTHER_TUMBLE_DV, SHOVE_GRIP, TUMBLE_BODY, TRIP_GRIP, tumbleBody, createTumble, kickTumble, pushTumble, stepTumble, poseOf, tumbleMatrix, headingOf };

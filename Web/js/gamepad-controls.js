@@ -299,8 +299,12 @@ class GamepadControls {
     } else if (mode === 'helicopter') {
       vertical = buttonValue(pad, 7) - buttonValue(pad, 6);
     }
-    this.controller.setGamepadInput('forward', Math.max(0, drive));
-    this.controller.setGamepadInput('backward', Math.max(0, -drive));
+    // (both triggers in a car stopped or near it: the throttle and the brake both held, for a burnout, controllers.js)
+    const rt = buttonValue(pad, 7), lt = buttonValue(pad, 6);
+    const own = this.controller.entities?.car;
+    const burnout = mode === 'car' && own && !own.bike && rt > 0.5 && lt > 0.3 && Math.abs(own.speed || 0) < 2.5;
+    this.controller.setGamepadInput('forward', burnout ? rt : Math.max(0, drive));
+    this.controller.setGamepadInput('backward', burnout ? lt : Math.max(0, -drive));
     this.controller.setGamepadInput('left', Math.max(0, -movement.x));
     this.controller.setGamepadInput('right', Math.max(0, movement.x));
     // A: jump, the car's handbrake, the bicycle's brake
@@ -309,7 +313,10 @@ class GamepadControls {
     this.controller.setGamepadInput('lookBack', Boolean(held(10)));
     this.controller.setGamepadInput('boost', bottle && Boolean(held(11)));
     this.controller.setGamepadInput('down', Math.max(0, -vertical));
-    const zoom = Number(Boolean(held(13))) - Number(Boolean(held(12)));
+    // (towing, the pad's up held is the trailer let go at speed (main.js tickTowHold), not the zoom)
+    const towing = mode === 'car' && !!(this.controller.entities?.car?.trailer || this.controller.entities?.car?.lifted);
+    this.callbacks.onTowHold?.(mode === 'car' && Boolean(held(12)));
+    const zoom = Number(Boolean(held(13))) - Number(Boolean(held(12)) && !towing);
     this.camera.applyGamepadInput(look.x, look.y, zoom, Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0);
   }
 }

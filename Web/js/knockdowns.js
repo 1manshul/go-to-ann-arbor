@@ -17,7 +17,13 @@ import { random } from '../lamp-game.js';
 const G = 9.8;
 // The speed (m/s) at which a 1500 kg car fells each kind head on; a tree's grows with its trunk
 const GIVE = { sign: 3.5, lamp: 9, signal: 12, hydrant: 2.2, mailbox: 3, postbox: 2, trash: 1.2, cart: 1.0, bench: 2.6, chair: 0.8, table: 1.4, picnic: 3, parasol: 2, fence: 4, backstop: 6, utility: 13,
-  flagpole: 6, fountain: 4.5, rack: 3, grill: 2.5, shelter: 8 };
+  flagpole: 6, fountain: 4.5, rack: 3, grill: 2.5, shelter: 8,
+  // a yard's fence panel (drafted-yards.js): wood breaks off its posts at about 18 mph, chain link at about 25
+  yardfence: 8, chainlink: 11.2,
+  // a public pool's chain-link fence (pools.js), at about 25 mph
+  poolfence: 11.2,
+  // a gas pump (gas-stations.js), sheared off its island at about 19 mph
+  pump: 8.5 };
 // What's thrown rather than tipped: its centre of mass above its foot, how far that stays off the ground lying down,
 // how fast it tumbles for its speed and how much of the car's speed it takes
 const THROWN = {
@@ -33,14 +39,18 @@ const THROWN = {
   table: { lift: 0.4, rest: 0.3, spin: 0.8, take: 0.2 },
   picnic: { lift: 0.4, rest: 0.35, spin: 0.45, take: 0.5 },
   // a park grill's box off the top of its iron post
-  grill: { lift: 0.55, rest: 0.25, spin: 0.9, take: 0.25 }
+  grill: { lift: 0.55, rest: 0.25, spin: 0.9, take: 0.25 },
+  // a gas pump sheared off its island: a heavy cabinet, so it topples and slides more than it flies, ending on its side
+  pump: { lift: 0.8, rest: 0.3, spin: 0.45, take: 0.45, lie: true }
 };
 // How far over (radians) one tipped comes to rest, where not lying flat: a shelter only sags, on its other posts
-const REST = { shelter: 0.3 };
+const REST = { shelter: 0.3, yardfence: 1.5, chainlink: 1.5, poolfence: 1.5 };
 const treeGive = (trunk) => 8.5 * Math.pow(Math.max(0.06, trunk) / 0.2, 1.5);
 
 // What's thrown can be hit again once it's come to rest, where it lies
-const AGAIN = new Set(['cart', 'trash', 'mailbox']);
+const AGAIN = new Set(['cart', 'trash', 'mailbox', 'pump']);
+// ...and then gives far sooner than it did bolted down: a pump lying loose is a cabinet pushed along the ground
+const LOOSE = { pump: 2.5 };
 
 function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie = null } = {}) {
   const falling = [];
@@ -51,7 +61,8 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
   const axis = new THREE.Vector3();
 
   // The speed a car of `mass` must come at it to fell it
-  const giveOf = (item, mass) => (item.kind === 'tree' ? treeGive(item.trunk) : GIVE[item.kind] || 9) * Math.sqrt(1500 / mass);
+  const giveOf = (item, mass) => (item.kind === 'tree' ? treeGive(item.trunk)
+    : (item.loose && LOOSE[item.kind]) || GIVE[item.kind] || 9) * Math.sqrt(1500 / mass);
 
   function pose(item) {
     axis.set(item.dz, 0, -item.dx);
@@ -145,7 +156,7 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
     };
     flying.push(item);
     onFall?.(item, speed);
-    result.keep = Math.max(0.6, 1 - T.take * (GIVE[item.kind] / speed));
+    result.keep = Math.max(0.6, 1 - T.take * (((item.loose && LOOSE[item.kind]) || GIVE[item.kind]) / speed));
     return result;
   }
   function poseFlying(item) {
@@ -155,7 +166,8 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
     turnM.makeRotationFromQuaternion(f.q);
     fromFoot.makeTranslation(f.x, f.y, f.z);
     m.premultiply(toFoot).premultiply(turnM).premultiply(fromFoot);
-    place(item.parts[0], item.parts[1], m);
+    // (a pump's cabinet and its band, two copies posed as one)
+    for (let k = 0; k < item.parts.length; k += 2) place(item.parts[k], item.parts[k + 1], m);
     if (AGAIN.has(item.kind)) m.toArray(item.last ??= new Float32Array(16), 0);
   }
   function updateFlying(dt) {
@@ -193,8 +205,9 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
             flying.splice(n, 1);
             if (AGAIN.has(it.kind) && it.box) {
               // lying where it stopped: solid there again, to be sent flying once more
-              it.x = f.x; it.z = f.z; it.g = groundHeight(f.x, f.z); it.down = false;
+              it.x = f.x; it.z = f.z; it.g = groundHeight(f.x, f.z); it.down = false; it.loose = true;
               const c = it.box, r = it.r || 0.36;
+              delete c.obb; // (its box where it stood no longer)
               c.minX = f.x - r; c.maxX = f.x + r; c.minZ = f.z - r; c.maxZ = f.z + r;
               c.minY = it.g - 1; c.maxY = it.g + 1.2;
               onRest?.(it, c);

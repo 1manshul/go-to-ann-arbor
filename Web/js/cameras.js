@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { TIER, XBOX } from './device-tier.js';
 import { groundHeight, riverbedHeight, stadiumGround, waterLevel, riverDepth } from './terrain.js';
 import { hot, log } from '../lamp-game.js';
+import { polygonContains } from './building-collision.js';
 
 // Lamp: the camera systems made, kept through a change of this file (lamp-game.js, "Changes while it's played"), so a
 // changed preset is put on the camera in use at once (the end of this file).
@@ -24,7 +25,7 @@ const clamp01 = (t) => Math.max(0, Math.min(1, t));
 // (less on the Xbox, whose drawing budget a wider view strains); a hit shakes it briefly, a fast car hums it faintly
 // and it leans a touch into a bend. The shake, hum and lean are left out for a player who asks their system for
 // reduced motion
-const SPEED_FOV = XBOX ? 5 : 10;
+const SPEED_FOV = XBOX ? 5 : 10, NOS_FOV = XBOX ? 2 : 4;
 const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
 
 const STREET_VIEWS = new Set(['diag', 'mainStreet', 'stateLiberty', 'burtonTower', 'burtonTop', 'bigHouse', 'arbRiver']);
@@ -262,37 +263,66 @@ class CameraSystem {
       const ax = p.x + vx * reach, az = p.z + vz * reach;
       const sx = vz / hv, sz = -vx / hv;
       const side = launch ? Math.min(11, 6 + hv * 0.2) : Math.min(16, 8 + hv * 0.25);
-      // what stands in the way: a building the camera would be inside, or a pole, tree or sign between it and the arc
-      const blocked = (x, z) => {
-        let n = 0;
-        for (const k of this.controllerManager.nearColliders(x, z, side)) {
-          if (!k.thin) {
-            if (x > k.minX && x < k.maxX && z > k.minZ && z < k.maxZ) n += 10;
-            continue;
-          }
-          const kx = (k.minX + k.maxX) / 2, kz = (k.minZ + k.maxZ) / 2;
-          const t = clamp01(((kx - x) * (ax - x) + (kz - z) * (az - z)) / (side * side));
-          if (Math.hypot(x + (ax - x) * t - kx, z + (az - z) * t - kz) < 1.6) n++;
-        }
-        return n;
-      };
-      // either side, near or a little farther back, whichever sees the arc clearest
-      let best = null;
-      for (const s of [1, -1]) {
-        for (const back of [0, 0.35, -0.3]) {
-          const x = ax + sx * side * s - (vx / hv) * side * back, z = az + sz * side * s - (vz / hv) * side * back;
-          const n = blocked(x, z) + Math.abs(back) * 0.5;
-          if (!best || n < best.n) best = { x, z, n };
-        }
-      }
-      const cx = best.x, cz = best.z;
       // never below the arc's lower end (the take-off or where it lands), so a bowl or a dip doesn't hide it
       const landY = surface(p.x + vx * tLeft, p.z + vz * tLeft);
       // and over the river, above its water (the ground there is its bed), so the car is seen going in, not landing
       // on what looks like dry ground under the surface
       const above = (x, z) => (riverDepth(x, z) > 0 ? Math.max(surface(x, z), waterLevel(x, z) ?? -Infinity) : surface(x, z));
-      const camY = Math.max(above(cx, cz) + (best.n >= 1 ? 3.2 : 1.1),
-        Math.min(p.y, Math.max(landY, above(p.x + vx * tLeft, p.z + vz * tLeft))) + 1.4);
+      const floorY = Math.min(p.y, Math.max(landY, above(p.x + vx * tLeft, p.z + vz * tLeft))) + 1.4;
+      // Where it can see the flight from: either side, near or a little farther back, and low (the best look) or up to
+      // 14 m higher and farther out. Each is tried for what hides the car from it at the take-off's end of the view, the
+      // top of the arc and where it comes down: a building (or the camera inside one), a tree's crown or trunk, a pole
+      // or sign, or a rise of the ground. The lowest that sees all three, or failing that the one that sees the most
+      const at3 = (t) => [p.x + vx * t, Math.max(p.y + vy * t - 4.9 * t * t, surface(p.x + vx * t, p.z + vz * t)) + 0.6, p.z + vz * t];
+      const marks = [at3(Math.min(0.15, tLeft * 0.2)), at3(Math.min(tLeft, Math.max(0, vy / 9.8))), at3(reach), at3(tLeft)];
+      const near = [...this.controllerManager.nearColliders(ax, az, side * 2.2 + hv * tLeft * 0.6)];
+      const hides = (x, y, z) => {
+        if (y < surface(x, z) + 0.15) return true;
+        for (const k of near) {
+          const tree = k.knock?.kind === 'tree' && !k.knock.down ? k.knock : null;
+          if (tree) {
+            // its crown (a column round the trunk from a third of the way up) and its trunk
+            const g = k.knock.g, top = g + (tree.height || 8), d = Math.hypot(x - tree.x, z - tree.z);
+            if (y < top && ((y > g + (top - g) * 0.3 && d < Math.max(1.4, (top - g) * 0.26)) || d < 0.35)) return true;
+            continue;
+          }
+          if (k.knock?.down) continue;
+          if (x < k.minX || x > k.maxX || z < k.minZ || z > k.maxZ || y > k.maxY || y < (k.minY ?? -Infinity)) continue;
+          if (k.polygon && !polygonContains(k.polygon, x, z)) continue;
+          return true;
+        }
+        return false;
+      };
+      const sees = (x, y, z, m) => {
+        const dx = m[0] - x, dy = m[1] - y, dz = m[2] - z, len = Math.hypot(dx, dy, dz), n = Math.ceil(len / 0.8);
+        // (not the last metre or so round the car itself)
+        for (let i = 1; i < n; i++) {
+          const f = i / n;
+          if (len * (1 - f) < 1.5) break;
+          if (hides(x + dx * f, y + dy * f, z + dz * f)) return false;
+        }
+        return true;
+      };
+      let best = null;
+      for (const lift of [0, 4, 8, 14]) {
+        const out = 1 + lift * 0.04;
+        for (const s of [1, -1]) {
+          for (const back of [0, 0.35, -0.3]) {
+            const x = ax + sx * side * out * s - (vx / hv) * side * back, z = az + sz * side * out * s - (vz / hv) * side * back;
+            const y = Math.max(above(x, z) + 1.1, floorY) + lift;
+            if (hides(x, y, z)) continue;
+            // (the top of the arc and the landing count most)
+            const w = [1, 2, 1.5, 2];
+            let missed = 0;
+            marks.forEach((m, i) => { if (!sees(x, y, z, m)) missed += w[i]; });
+            const n = missed * 10 + lift * 0.35 + Math.abs(back) * 0.5;
+            if (!best || n < best.n) best = { x, y, z, n, missed, lift };
+          }
+        }
+        if (best && best.missed === 0) break;
+      }
+      best ??= { x: ax + sx * side, y: floorY + 8, z: az + sz * side, missed: -1, lift: 8 };
+      const cx = best.x, cz = best.z, camY = best.y;
       jc = this.jumpCam = { entity, after: 0, pos: new THREE.Vector3(cx, camY, cz), flight: launch ? tLeft : 0 };
       // Lamp: for the jump's numbers once it lands (a car's: airtime, how far, how high): where it left the ground, back
       // along its flight so far, and the highest it gets over the ground under it
@@ -306,7 +336,7 @@ class CameraSystem {
       this.currentPos.copy(jc.pos);
       this.currentLookAt.set(p.x, p.y + 0.6, p.z);
       this.setFov(40);
-      log(launch ? `[jump cam] cut to the side of a wipeout at ${Math.round(hv * 2.237)} mph` : `[jump cam] cut to the side for about ${tLeft.toFixed(1)} s in the air`);
+      log((launch ? `[jump cam] cut to the side of a wipeout at ${Math.round(hv * 2.237)} mph` : `[jump cam] cut to the side for about ${tLeft.toFixed(1)} s in the air`) + `, ${best.lift} m up${best.missed ? ' (partly hidden)' : ''}`);
     }
     // a body is down once it lies still (or has tumbled a good while), a car once it lands
     const s = jc.stats;
@@ -342,11 +372,40 @@ class CameraSystem {
         log(`[jump cam] landed: ${air.toFixed(1)} s in the air, ${Math.round(ft)} ft, ${Math.round(s.high * 3.281)} ft up`);
       }
     }
-    if (jc.after > (jc.stats ? 1.0 : 0.8)) return this.endJumpCam(), false;
-    // the camera stays put and pans with the car, a little lazily so it feels hand-held
+    // Lamp: a police cruiser chasing them that follows them off it (main.js gives the chasing cruisers: pursuers) is
+    // kept in the shot too: the nearest one coming after them or in the air behind them, and the shot held until it's
+    // down as well (a couple of seconds at most past the car's own landing)
     const p = at(this._jumpAt);
+    let cop = null;
+    if (!jc.flight) {
+      let best = Infinity;
+      for (const u of this.pursuers?.() ?? []) {
+        const d = Math.hypot(u.x - p.x, u.z - p.z);
+        if (d < best && d < (u.airborne ? 90 : 55)) { best = d; cop = u; }
+      }
+      if (cop?.airborne) jc.copFlew = true;
+      // (counted from its touchdown: held 0.6 s after it's down, not while it drives on near them)
+      if (cop?.airborne) jc.copSeen = 0; else jc.copSeen = (jc.copSeen ?? 0) + dt;
+    }
+    const copHolds = cop && jc.copFlew && (cop.airborne || jc.copSeen < 0.6) && jc.after < 3;
+    if (jc.after > (jc.stats ? 1.0 : 0.8) && !copHolds) return this.endJumpCam(), false;
+    // the camera stays put and pans with the car, a little lazily so it feels hand-held; with a cruiser, at a point
+    // between the two, and opened wide enough to hold both
     this.currentPos.copy(jc.pos);
     this._desiredLook.set(p.x, p.y + 0.6, p.z);
+    if (cop) {
+      const c = jc.pos;
+      const ax = p.x - c.x, ay = p.y - c.y, az = p.z - c.z, bx = cop.x - c.x, by = cop.y - c.y, bz = cop.z - c.z;
+      const la = Math.hypot(ax, ay, az) || 1, lb = Math.hypot(bx, by, bz) || 1;
+      const apart = Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by + az * bz) / (la * lb)))) * 180 / Math.PI;
+      if (apart < 70) {
+        const w = 0.38;
+        this._desiredLook.set(p.x * (1 - w) + cop.x * w, (p.y * (1 - w) + cop.y * w) + 0.6, p.z * (1 - w) + cop.z * w);
+        const fov = Math.min(68, Math.max(40, apart * 1.25 + 14));
+        if (Math.abs(fov - this.baseFov) > 0.5) { this.baseFov += (fov - this.baseFov) * (1 - Math.exp(-dt * 4)); this.projectFov(); }
+        if (!jc.copLogged && jc.copFlew) { jc.copLogged = true; log('[jump cam] a cruiser follows them off it'); }
+      }
+    }
     this.currentLookAt.lerp(this._desiredLook, 1 - Math.exp(-dt * 9));
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLookAt);
@@ -861,7 +920,9 @@ class CameraSystem {
     const cm = this.controllerManager;
     const follow = this.activePresetId === 'chase' || this.activePresetId === 'action';
     const riding = entity.type === 'car' || entity.type === 'cyclist';
-    const extra = follow && riding ? SPEED_FOV * clamp01((this.smoothedSpeed - 8) / 22) : 0;
+    // (and a few degrees more with the nitrous open, as it eases open and shut: none for reduced motion)
+    const nos = follow && riding && !reducedMotion?.matches ? entity.nos?.on || 0 : 0;
+    const extra = follow && riding ? SPEED_FOV * clamp01((this.smoothedSpeed - 8) / 22) + NOS_FOV * nos : 0;
     if (Math.abs(extra - (this.fovExtra || 0)) > 0.05 || (extra === 0 && this.fovExtra)) {
       this.fovExtra = extra;
       this.projectFov();

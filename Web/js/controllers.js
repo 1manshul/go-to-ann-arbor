@@ -1,4 +1,5 @@
 import { BIKE_OFF_DV, carBikeGroup, bikeOnCar } from './car-bikes.js';
+import { carCargoGroup } from './car-cargo.js';
 import { carDecorGroup, TREE_OFF_DV } from './holidays.js';
 import { createBoatWake } from './boat-wake.js';
 import * as THREE from 'three/webgpu';
@@ -38,6 +39,7 @@ import {
 } from './helicopter.js';
 import { PersonCrowd, PersonRig, PEDESTRIAN_DIVE_DURATION, PERSON_BONES } from './pedestrians.js';
 import { HEADLIGHTS, createVehicleHeadlight, placeVehicleHeadlight } from './vehicle-lights.js';
+import { SPECIALS, SPECIAL_HANDLING, SPECIAL_REVERSE, createSpecialEntity, stepSpecial, liftAction, liftStep, reseatLift, bladeShove, specialsToPrepare } from './special-vehicles.js';
 import { bryantParkLawn } from './landmarks.js';
 import { b2bTop } from './b2b-trail.js';
 import { groundHeight, groundTilt, nearestWater, riverDepth, riverFlow, stadiumGround, waterLevel, footbridgeTop, riverbedHeight, deckTop } from './terrain.js';
@@ -102,10 +104,27 @@ function riverStillness(x, z) {
 const OWN_CAR = { kind: 'sports', hex: 0xffcb05, style: 0, nos: true };
 // Nitrous: about one in three of the fast cars (and the player's own) has a bottle in the trunk. Held (Shift, the
 // controller's right stick click), it gives the engine about 60% more pull and a quarter more top end, for about six
-// seconds in all; the bottle fills again slowly by itself, in about two minutes, or at once under a gas station's
-// canopy (main.js)
-const NOS_KINDS = new Set(['sports', 'coupe', 'gt']);
-const NOS = { pull: 0.6, top: 0.25, seconds: 6, refill: 120 };
+// seconds in all; the bottle fills again slowly by itself, in about two minutes, or in about a second stopped or
+// creeping under a gas station's canopy (`nos.pump`, set by main.js)
+// Lamp: a car into a wall faster than this (m/s into it, about 25 mph) is a big hit: smashWall
+const WALL_SMASH = 11;
+const NOS_KINDS = new Set(['sports', 'coupe', 'gt', 'muscle', 'supercar', 'roadster', 'sportbike', 'adventure']);
+// On a motorbike the flame is a single one from its can ([x, y, z, rise]: motorcycles.js draws the can there), and the
+// nitrous lifts the front into a wheelie (wheelie)
+const BIKE_NOS_TIPS = { sportbike: [[-0.17, 0.627, -0.585, 0.59]], adventure: [[-0.222, 0.94, -0.745, 0.62]] };
+const NOS = { pull: 0.6, top: 0.25, seconds: 6, refill: 120, pump: 1 };
+// Pops from the exhaust on the overrun (updateCar): lifting off after the revs have built, or the nitrous closing,
+// gives up to `n` short pops, `chance` of the time, a flash from the pipes `size` long (nos-flame.js pop) and a crackle
+// (audio-system.js ownCar); rowdy on the muscle car, the hot hatch and the supercar, crisp on the others, and never
+// from an electric car
+const POPS = {
+  muscle: { n: 3, chance: 0.9, size: 0.75, rowdy: true }, coupe: { n: 3, chance: 0.85, size: 0.62, rowdy: true },
+  supercar: { n: 3, chance: 0.9, size: 0.68, rowdy: true },
+  sports: { n: 2, chance: 0.65, size: 0.45, rowdy: false }, gt: { n: 2, chance: 0.55, size: 0.4, rowdy: false },
+  roadster: { n: 2, chance: 0.5, size: 0.38, rowdy: false },
+  // (and from the sport bike's can)
+  sportbike: { n: 3, chance: 0.6, size: 0.42, rowdy: false }
+};
 const nosOf = (look) => NOS_KINDS.has(look.kind) && look.nos ? { left: 1, on: 0, used: 0 } : null;
 const isOwnCar = (look) => look.kind === OWN_CAR.kind && look.hex === OWN_CAR.hex;
 // A police cruiser (cars.js livery 1, AAPD's electric car 6) or the ambulance (5) taken by the player: its light bar
@@ -150,12 +169,17 @@ const CAR_HANDLING = {
   wedgetruck: { coast: 1.8, mass: 3100, speed: 58.1, acceleration: 13.1, powerSpeed: 13.7, drag: 0.000242, brake: 8.9, grip: 8.4, cornering: 7.8, wheelbase: 3.81, steer: 8, roll: 0.012, pitch: 0.026 }, // 130 mph and 60 in 2.6 s
   // the rare ones: a big-block muscle coupe, quick in a straight line, soft and wide in a bend; a mid-engine supercar,
   // the stickiest and quickest car in town; a light two-seat roadster, not fast but nimble
-  muscle: { mass: 1650, speed: 62, acceleration: 6.8, powerSpeed: 22, drag: 0.00032, brake: 9.5, grip: 8.5, cornering: 9.5, wheelbase: 2.84, steer: 10, roll: 0.016, pitch: 0.03 }, // 139 mph and 60 in 5.4 s
-  supercar: { mass: 1550, speed: 94, acceleration: 12.5, powerSpeed: 25, drag: 0.0002, brake: 13, grip: 16, cornering: 18, wheelbase: 2.65, steer: 16, roll: 0.006, pitch: 0.014 }, // 210 mph and 60 in 2.4 s
+  // (`loose`: how far its tail steps out under heavy throttle in a bend; `aero`: how much grip its downforce adds by
+  // about 135 mph; `dirt`: how much of the grip a loose or slippery road takes it keeps losing, 1 for most;
+  // `planted`: how much steadier it is at freeway speed, its steering calmer and its tires holding harder)
+  muscle: { mass: 1700, speed: 73.8, acceleration: 8.2, powerSpeed: 24, drag: 0.00032, brake: 9.5, grip: 8.5, cornering: 9.5, wheelbase: 2.84, steer: 10, roll: 0.016, pitch: 0.03, loose: 0.55 }, // 165 mph and 60 in 4.4 s
+  supercar: { mass: 1550, speed: 94, acceleration: 12.5, powerSpeed: 25, drag: 0.0002, brake: 13, grip: 16, cornering: 18, wheelbase: 2.65, steer: 16, roll: 0.006, pitch: 0.014, aero: 0.45 }, // 210 mph and 60 in 2.4 s
   // a hot hatch, quick and nimble; a grand tourer, fast and heavy, planted rather than nimble
-  coupe: { mass: 1450, speed: 69.3, acceleration: 7.2, powerSpeed: 22, drag: 0.00033, brake: 12, grip: 12, cornering: 14, wheelbase: 2.64, steer: 14, roll: 0.011, pitch: 0.02 }, // a hot hatch: 155 mph and 60 in 4.3 s
-  gt: { mass: 1800, speed: 85, acceleration: 9.8, powerSpeed: 24, drag: 0.00024, brake: 12.5, grip: 13, cornering: 14, wheelbase: 3.0, steer: 12, roll: 0.009, pitch: 0.018 }, // 190 mph and 60 in 3.3 s
-  roadster: { mass: 1060, speed: 62, acceleration: 6, powerSpeed: 20, drag: 0.0003, brake: 11.5, grip: 12, cornering: 15, wheelbase: 2.31, steer: 15, roll: 0.012, pitch: 0.02 }, // 139 mph and 60 in 5.7 s
+  // (the hot hatch all-wheel drive and rally-bred: dirt, gravel and snow take far less of its grip)
+  coupe: { mass: 1450, speed: 69.3, acceleration: 7.2, powerSpeed: 22, drag: 0.00033, brake: 12, grip: 12, cornering: 14, wheelbase: 2.64, steer: 14, roll: 0.011, pitch: 0.02, dirt: 0.3 }, // a hot hatch: 155 mph and 60 in 4.3 s
+  gt: { mass: 1950, speed: 85, acceleration: 9.6, powerSpeed: 24, drag: 0.00024, brake: 12.5, grip: 13, cornering: 14, wheelbase: 3.0, steer: 11, yaw: 9, roll: 0.008, pitch: 0.016, planted: 1 }, // 190 mph and 60 in 3.3 s
+  // (light and darty: a quick wheel and a body that answers it at once)
+  roadster: { mass: 1000, speed: 62, acceleration: 6.2, powerSpeed: 20, drag: 0.0003, brake: 11.5, grip: 12, cornering: 16, wheelbase: 2.31, steer: 18, yaw: 17, roll: 0.012, pitch: 0.02 }, // 139 mph and 60 in 5.5 s
   van: { mass: 2800, speed: 44.7, acceleration: 4.3, powerSpeed: 16.9, drag: 0.000343, brake: 8.2, grip: 7.2, cornering: 7, wheelbase: 3.6, steer: 6.5, roll: 0.02, pitch: 0.036 }, // 100 mph and 60 in 7.5 s
   // motorcycles (motorcycles.js): light, quick off the line, leaning into bends
   // the sport bike turns on a dime: sticky tires, a quick wheel and a wide lock
@@ -198,6 +222,9 @@ const REVERSE = {
   bicycle: 1.2, ebike: 1.2, escooter: 1.2, hoverboard: 2,
   dumptruck: 3.5, stairtruck: 3, excavator: 1.5, semi: 3.4
 };
+// (and the snowplow's, the tow truck's and the trail buggy's: special-vehicles.js)
+Object.assign(CAR_HANDLING, SPECIAL_HANDLING);
+Object.assign(REVERSE, SPECIAL_REVERSE);
 // Towing a trailer, a pickup pulls away and stops slower, tops out lower and backs up at a walk (reversing a trailer is
 // done slowly), its weight with the trailer's
 function towDrive(d, trailer) {
@@ -794,10 +821,13 @@ class ThirdPersonControllerManager {
       ent.vx = ent.vz = ent.angularVel = ent.steerAngle = 0;
       ent.pitchVel = ent.rollVel = ent.heaveY = ent.heaveVel = 0;
       ent.chassisPivot.rotation.x = ent.chassisPivot.rotation.z = 0;
+      ent.wheelie = ent.wheelieVel = ent.wheelieShown = 0;
       ent.chassisPivot.position.y = 0;
       ent.lastCollisionSpark = null;
       for (const wheel of ent.wheels) if (wheel.isFront) wheel.steerPivot.rotation.y = 0;
       if (ent.carState) ent.carState.value.x = ent.carState.value.w = 0;
+      // (a car on a tow truck's lift comes with it, behind it where it now is: special-vehicles.js)
+      if (ent.lifted) reseatLift(ent, this);
     } else if (this.activeMode === 'cyclist') {
       ent.leanAngle = ent.leanPivot.rotation.z = 0;
       ent._brakeHold = 0;
@@ -928,6 +958,7 @@ class ThirdPersonControllerManager {
   createCarEntity(look = OWN_CAR, root = new THREE.Group(), reuseLights = null) {
     if (MOTO_SPECS[look.kind]) return this.createBikeEntity(look, root, reuseLights);
     if (MACHINES[look.kind]) return this.createMachineEntity(look, root, reuseLights);
+    if (SPECIALS[look.kind]) return { ...createSpecialEntity(look, root, reuseLights, this.roadWork?.material), drive: carDrive(look.kind), nos: null, nosFlames: null };
     if (look.kind === 'semi') return this.createRigEntity(look, root, reuseLights);
     root.name = 'PlayerCar';
     const own = isOwnCar(look);
@@ -1022,8 +1053,10 @@ class ThirdPersonControllerManager {
     if (look.deco) chassisPivot.add(carDecorGroup(look.kind, look.deco));
     // a bike on its roof or hitch rack (car-bikes.js)
     if (look.rack) chassisPivot.add(carBikeGroup(look.kind, look.rack, look.bike === false ? null : look.bikeHex));
-    // a little flame from its exhausts on the nitrous (nos-flame.js)
-    const nosFlames = nosOf(look) ? createNosFlames(spec) : null;
+    // a kayak or a canoe on its roof, or what's on its bed, taken with it parked (car-cargo.js)
+    if (look.cargo && !look.rack && !look.deco) chassisPivot.add(carCargoGroup(look.kind, look.cargo, look.cargoHex));
+    // a little flame from its exhausts on the nitrous, and a pop from them on the overrun (nos-flame.js)
+    const nosFlames = nosOf(look) || POPS[look.kind] ? createNosFlames(spec) : null;
     if (nosFlames) chassisPivot.add(nosFlames);
     if (!root.parent) this.scene.add(root);
 
@@ -1391,6 +1424,8 @@ class ThirdPersonControllerManager {
       if (!old || old.parent) chassisPivot.add(spot, spot.target);
       headLights.push(spot);
     }
+    const nosFlames = (nosOf(look) || POPS[look.kind]) && BIKE_NOS_TIPS[look.kind] ? createNosFlames(spec, { tips: BIKE_NOS_TIPS[look.kind], scale: 0.75 }) : null;
+    if (nosFlames) chassisPivot.add(nosFlames);
     if (!root.parent) this.scene.add(root);
     const names = { sportbike: 'Sport Bike', cruiser: 'Cruiser', scooter: 'Scooter', touring: 'Touring Bike', adventure: 'Adventure Bike',
       bicycle: 'Bicycle', ebike: 'E-Bike', escooter: 'E-Scooter', hoverboard: 'Hoverboard' };
@@ -1407,6 +1442,8 @@ class ThirdPersonControllerManager {
       position: new THREE.Vector3(-19.2, 0.0, SPAWN_Z + 12), prevX: -19.2, prevZ: SPAWN_Z + 12,
       heading: Math.PI, speed: 0, vx: 0, vz: 0, angularVel: 0, pitchVel: 0, rollVel: 0, heaveY: 0, heaveVel: 0,
       lastCollisionSpark: null, steerAngle: 0, wheelSpin: 0,
+      // its nitrous, the sport bike's and the adventure bike's, and the flame from its can (nos-flame.js)
+      nos: nosOf(look), nosFlames,
       cameraTargetOffset: new THREE.Vector3(0, 0.9, 0),
       chaseDistance: 4.8,
       chaseHeight: 1.7,
@@ -1746,13 +1783,15 @@ class ThirdPersonControllerManager {
     const bike = new THREE.Mesh(buildMotoGeometry(MOTO_SPECS.sportbike, true, false), mat);
     bike.updateMatrixWorld(true);
     yield bike;
+    // and the snowplow's and the tow truck's strobes lit (special-vehicles.js)
+    yield* specialsToPrepare();
   }
 
   // The player's car becomes another (a parked car they got into): its body, paint and lights made again on the same root
   restyleCar(look) {
     const car = this.entities.car;
     if (look?.kind) look = { ...look, kind: kindNow(look.kind) }; // (a look saved under a kind's old name)
-    if (!look || !(BODY_SPECS[look.kind] || MOTO_SPECS[look.kind] || MACHINES[look.kind] || look.kind === 'semi')) return;
+    if (!look || !(BODY_SPECS[look.kind] || MOTO_SPECS[look.kind] || MACHINES[look.kind] || SPECIALS[look.kind] || look.kind === 'semi')) return;
     // a fast car taken for the first time has a bottle or not, and keeps it (carLook.nos)
     if (NOS_KINDS.has(look.kind) && look.nos === undefined) look = { ...look, nos: isOwnCar(look) || Math.random() < 1 / 3 };
     const root = car.mesh;
@@ -1768,18 +1807,24 @@ class ThirdPersonControllerManager {
     delete car.trailer; delete car.rig; delete car.mass;
     // (and a car always shows its gear and revs, whatever had none before it)
     delete car.bike; delete car.quiet; delete car.riderMesh; delete car.riderPose; delete car.machine; delete car.boxW; delete car.boxL; delete car.gears;
+    // (and what's only a special vehicle's: special-vehicles.js)
+    car.lifted?.mesh.removeFromParent();
+    for (const k of ['special', 'lifted', 'lift', 'liftUp', 'corners', 'allTerrain', 'tumbleK', '_wasAir', '_airSpeed']) delete car[k];
+    // (and the last one's burnout, wheelie and pops: what a heavy machine or a semi, with no bottle, never has)
+    for (const k of ['burnout', 'rearSpin', 'spinSpeed', 'wheelie', 'wheelieVel', 'wheelieShown', 'wheelieClock', 'pops', 'popRowdy',
+      'popClock', 'popQueue', 'popHeld', 'popFromNos', 'sinceHard', 'lastThrottle', 'thumps']) delete car[k];
     // (and a siren and light bar only on a cruiser or the ambulance, off as it's taken)
     delete car.sirenKind; delete car.lightbar; car.siren = false;
     this._motoThrow = 0;
     // (on its wheels: a car taken where it's parked keeps nothing of how the last one was flying)
-    Object.assign(car, fresh, { position, heading, prevX: position.x, prevZ: position.z, airborne: false, vy: 0, flightTime: 0, coasting: false, tumble: null });
+    Object.assign(car, { nos: null, nosFlames: null }, fresh, { position, heading, prevX: position.x, prevZ: position.z, airborne: false, vy: 0, flightTime: 0, coasting: false, tumble: null });
     root.traverse((child) => {
       if (child.isMesh && !child.material?.transparent && !child.material?.isMeshBasicNodeMaterial) {
         child.castShadow = true;
         child.receiveShadow = true;
       }
     });
-    this.carLook = { kind: look.kind, hex: look.hex, style: look.style ?? 0, ...(look.deco ? { deco: look.deco } : {}), ...(look.rack ? { rack: look.rack, bikeHex: look.bikeHex, bike: look.bike !== false } : {}), ...(look.trailer ? { trailer: look.trailer, thex: car.trailer?.thex } : {}), ...(NOS_KINDS.has(look.kind) ? { nos: !!look.nos } : {}) };
+    this.carLook = { kind: look.kind, hex: look.hex, style: look.style ?? 0, ...(look.deco ? { deco: look.deco } : {}), ...(look.rack ? { rack: look.rack, bikeHex: look.bikeHex, bike: look.bike !== false } : {}), ...(look.cargo && !look.rack && !look.deco ? { cargo: look.cargo, cargoHex: look.cargoHex } : {}), ...(look.trailer ? { trailer: look.trailer, thex: car.trailer?.thex } : {}), ...(NOS_KINDS.has(look.kind) ? { nos: !!look.nos } : {}) };
     root.position.copy(position);
     root.rotation.y = heading;
     root.updateMatrixWorld(true);
@@ -1792,6 +1837,11 @@ class ThirdPersonControllerManager {
     ent.speed = ent.vx = ent.vz = ent.angularVel = ent.steerAngle = 0;
     ent.pitchVel = ent.rollVel = ent.heaveY = ent.heaveVel = 0;
     ent.chassisPivot.rotation.x = ent.chassisPivot.rotation.z = 0;
+    ent.wheelie = ent.wheelieVel = ent.wheelieShown = 0;
+    ent.burnout = ent.spinSpeed = 0;
+    // (the nitrous shut, and its flame out)
+    if (ent.nos) { ent.nos.on = 0; ent.nos.wanted = ent.nos.closed = false; }
+    ent.nosFlames?.userData.update(0);
     ent.chassisPivot.position.y = 0;
     ent.lastCollisionSpark = null;
     // stopped in the air (left falling off a roof or a jump at walking pace), it drops straight down on its own
@@ -1934,6 +1984,16 @@ class ThirdPersonControllerManager {
     k.boat = kind === 'paddleboat' || kind === 'motorboat' ? kind : 'kayak';
     const pedal = k.boat === 'paddleboat', motor = k.boat === 'motorboat';
     for (const o of k.kayakParts) o.visible = !pedal && !motor;
+    if (!pedal && !motor) {
+      // a kayak thrown off a car into the river and got into keeps its own color; else the player's own red
+      const kh = hex ?? null;
+      if (k.kayakHex !== kh) {
+        k.kayakHex = kh;
+        k.kayakParts[0].material = createCarPaintMaterial(kh ?? 0xc8372a);
+        k.kayakParts[1].material = createCarPaintMaterial(kh == null ? 0xe0533a : new THREE.Color(kh).offsetHSL(0, 0, 0.08).getHex());
+      }
+      k.boatHex = kh ?? undefined;
+    }
     k.pedalBoat.visible = pedal;
     k.seat.set(pedal ? 0.32 : motor ? -0.52 : 0, pedal ? 0.26 : motor ? 0.4 : 0.02, pedal ? -0.22 : motor ? -0.36 : -0.14);
     k.label = pedal ? 'Pedal boat' : motor ? 'Motorboat' : 'Kayak';
@@ -2143,6 +2203,9 @@ class ThirdPersonControllerManager {
     // a dump truck or excavator at the road work, from beside its cab or tracks
     const mach = this.roadWork?.nearestMachine(p.position.x, p.position.z, 2.5);
     if (mach && mach.d / 2.5 * facing(mach.x, mach.z) < score) { score = mach.d / 2.5 * facing(mach.x, mach.z); best = { mode: 'car', machine: mach }; }
+    // a snowplow, a tow truck or a trail buggy parked about the town (special-vehicles.js)
+    const sp = this.specials?.nearest(p.position.x, p.position.z, 2.5);
+    if (sp && sp.d / 2.5 * facing(sp.x, sp.z) < score) { score = sp.d / 2.5 * facing(sp.x, sp.z); best = { mode: 'car', special: sp }; }
     // a semi backed up to a loading dock, from beside its cab (trailers.js)
     const semi = this.truckRigs?.nearest(p.position.x, p.position.z, 2.5);
     if (semi && semi.d / 2.5 * facing(semi.x, semi.z) < score) { score = semi.d / 2.5 * facing(semi.x, semi.z); best = { mode: 'car', semi }; }
@@ -2503,7 +2566,9 @@ class ThirdPersonControllerManager {
       // and on foot inside it (got out there), its wall keeps the player in until they drive or fly out
       if (!heli && isStadium(c) && carSurface(pos.x, pos.z) !== null) continue;
       // the bleachers are climbed from the front, on foot a row at a time and on wheels up their slope (bleachers.js)
-      if (c.stepOn && c.stepOn(pos.x, pos.z, pos.y, this.activeMode, 0.6 + 0.055 * Math.abs((carEntity || entity)?.speed || 0))) continue;
+      if (c.stepOn && c.stepOn(pos.x, pos.z, pos.y, this.activeMode, 0.6 + 0.055 * (carEntity
+        ? Math.hypot(sinH * carEntity.speed + (carEntity.vx || 0), cosH * carEntity.speed + (carEntity.vz || 0))
+        : Math.abs(entity?.speed || 0)))) continue;
       // a roof the car came down on is its ground (carRoof), not a wall; so is one the player on foot came down on
       // (personRoof)
       if (carEntity && this._carStanding?.has(c)) continue;
@@ -2548,6 +2613,8 @@ class ThirdPersonControllerManager {
           const felled = this.knockdowns.hit(c, -(vx * nx + vz * nz), carEntity.drive?.mass || 1500, vx, vz);
           if (felled) {
             this.reportCollision(entity, c, 'building', pos.x - nx * 1.2, pos.y + 0.56, pos.z - nz * 1.2, nx, 0, nz, -(vx * nx + vz * nz));
+            // (Lamp: on the player's driving record: main.js, traffic.js offence)
+            this.onFelled?.(c.knock?.kind || c.kind);
             // (a motorbike's rider is thrown by it all the same)
             if (carEntity.bike && -(vx * nx + vz * nz) > MOTO_THROW_SPEED) this._motoThrow = Math.max(this._motoThrow || 0, -(vx * nx + vz * nz));
             carEntity.speed *= felled.keep;
@@ -2584,8 +2651,17 @@ class ThirdPersonControllerManager {
           if (carEntity.bike && hit.closing > MOTO_THROW_SPEED) this._motoThrow = Math.max(this._motoThrow || 0, hit.closing);
           // a parked trailer's boat hit hard enough (11 mph) is knocked off it, shoved on the way the car pushed (trailers.js)
           if (c.rig && hit.closing > 5) this.truckRigs?.knockBoat?.(c.rig, -nx * hit.closing * 0.45, -nz * hit.closing * 0.45);
+          // rubbed fast along a freeway's barrier: sparks off the steel, thrown back the way it's going (wire-sparks.js)
+          if (c.barrier && this.wireSparks) {
+            const vx = sinH * carEntity.speed + (carEntity.vx || 0), vz = cosH * carEntity.speed + (carEntity.vz || 0);
+            if (Math.abs(vx * nz - vz * nx) > 9) this.wireSparks.scrape(hit.x, pos.y + 0.45, hit.z, vx, 0, vz, 2);
+          }
           if (hit.closing > 0.5) {
             this.carImpactKick(carEntity, sinH, cosH, nx, nz, hit.dv, hit.x, hit.z);
+            // (a wall taken hard, not a post, a barrier or a fence: the big hit, smashWall; nor a pump island's curb, the
+            // bleachers or a road work machine, which have no siding or brick to throw)
+            if (hit.closing > WALL_SMASH && !narrow && !c.barrier && !c.knock && !c.thin && !c.rig && !c.stepOn && !c.stand && !(c.solid && c.obb)
+              && !carEntity.bike) this.smashWall(carEntity, c, hit, nx, nz, pos);
             if (hit.closing > 2.2) {
               carEntity.lastCollisionSpark = { x: hit.x, y: 0.56, z: hit.z, nx, nz, speed: hit.closing };
             }
@@ -2610,15 +2686,20 @@ class ThirdPersonControllerManager {
 
   // The player's car's drive as the road is now (road-feel.js): in the rain and in snow the brakes and the pull off the
   // line lose the most, cornering grip only a little; brick that's wet is a touch slicker still. Dry, the car's own
+  // On gravel and dirt the tires lose some of everything; the hot hatch (`dirt`) only a part of what any of it takes.
   roadDrive(c, D) {
+    if (c.allTerrain) return D; // (the trail buggy's tyres bite in snow as on dry dirt)
     const road = roadCondition();
     const brick = road.wet > 0 && c.surface === SURFACE.brick ? 1 : 0;
-    if (road.brake >= 1 && road.grip >= 1 && !brick) return D;
+    const loose = !c.bike && (c.surface === SURFACE.gravel || c.surface === SURFACE.dirt) ? 1 : 0;
+    if (road.brake >= 1 && road.grip >= 1 && !brick && !loose) return D;
     const W = this._roadDrive ??= {};
-    if (W._of !== D) { Object.assign(W, D); W._of = D; }
-    W.brake = D.brake * road.brake * (brick ? 0.9 : 1);
-    W.grip = D.grip * road.grip * (brick ? 0.94 : 1);
-    W.acceleration = D.acceleration * road.pull;
+    // (made over for each kind: nothing of the last one's, its downforce or loose tail, left in it)
+    if (W._of !== D) { for (const key in W) delete W[key]; Object.assign(W, D); W._of = D; }
+    const k = D.dirt ?? 1, keep = (f) => 1 - (1 - f) * k;
+    W.brake = D.brake * keep(road.brake * (brick ? 0.9 : 1) * (loose ? 0.85 : 1));
+    W.grip = D.grip * keep(road.grip * (brick ? 0.94 : 1) * (loose ? 0.85 : 1));
+    W.acceleration = D.acceleration * keep(road.pull * (loose ? 0.8 : 1));
     return W;
   }
 
@@ -2682,6 +2763,31 @@ class ThirdPersonControllerManager {
 
   // The car's suspension and body thrown by an impact of `dv` m/s along the normal (nx, nz)
   // (`hx, hz`: where it was hit, for the turn a hard one gives it: startTumble)
+  // Lamp: the player's car driven hard into a wall (resolveHorizontalCollision): pieces of the wall thrown back out
+  // from where it was hit (wall-debris.js: pieces of what the wall is made of, a few
+  // shards of glass), the crack and crunch of it (main.js onWallSmash), and, hard enough to throw the
+  // car about (car-tumble.js), its tail thrown up over its nose and a hop off the ground, as a car stopped dead by a
+  // wall is, rather than only rocked; the wall itself stands as it was
+  smashWall(car, c, hit, nx, nz, pos) {
+    // (only a building's wall throws pieces, of what it's made of: houses.js and buildings.js say, `c.wall`; a
+    // landmark, a retaining wall, a bridge's side or anything else just stops the car)
+    if (car !== this.entities.car || !c.wall || (this._smashAt ?? -Infinity) > performance.now() - 600) return;
+    this._smashAt = performance.now();
+    const strength = Math.max(0, Math.min(1, (hit.closing - WALL_SMASH) / 30));
+    const brick = c.wall.look !== 'siding' && c.wall.look !== 'shake';
+    const g = this.getGroundHeight(hit.x, hit.z, 'car');
+    this.wallDebris?.smash(hit.x, g, hit.z, nx, nz, strength, c.wall);
+    this.onWallSmash?.({ x: hit.x, y: g + 0.8, z: hit.z }, strength, brick);
+    const T = car.tumble;
+    if (T) {
+      // the nose driven down and the tail up (about the axis along the wall), and a hop
+      const k = Math.min(3.2, 0.9 + strength * 2.6);
+      T.w.x += -nz * k; T.w.z += nx * k;
+      T.v.y = Math.max(T.v.y, 1 + strength * 2.2);
+    }
+    log(`[crash] into a ${c.wall.look} wall at ${Math.round(hit.closing * 2.237)} mph`);
+  }
+
   carImpactKick(car, sin, cos, nx, nz, dv, hx, hz) {
     if (car === this.entities.car) this.feelHit(dv);
     // a tree on its roof goes on as the car was going before the hit, up off it (holidays.js)
@@ -2710,7 +2816,7 @@ class ThirdPersonControllerManager {
         log('[crash] the bike flies off its rack');
       }
     }
-    if (car === this.entities.car && !car.bike && !car.trailer && !car.rig && !car.machine && !car.tumble && dv > TUMBLE_DV) this.startTumble(car, nx, nz, dv, hx, hz); // (no box for a semi, a rig with its trailer or a machine: car-tumble.js)
+    if (car === this.entities.car && !car.bike && !car.trailer && !car.rig && !car.machine && !car.tumble && dv > TUMBLE_DV * (car.tumbleK || 1)) this.startTumble(car, nx, nz, dv, hx, hz); // (no box for a semi, a rig with its trailer or a machine: car-tumble.js)
     const kick = Math.min(12, dv);
     car.pitchVel = (car.pitchVel || 0) + (sin * nx + cos * nz) * kick * 0.18;
     car.rollVel = (car.rollVel || 0) - (cos * nx - sin * nz) * kick * 0.24;
@@ -2754,6 +2860,8 @@ class ThirdPersonControllerManager {
   // The player's car into a parked one: pushed apart by their weights, then the impulse at the touching faces shared
   // between them, so a heavy hit shunts it down the row and a corner clip spins both
   shoveParked(p, pos, car, entity, sin, cos) {
+    // (one in front of a snowplow's blade is shoved off along it, not crashed into: special-vehicles.js)
+    if (car.special === 'snowplow' && bladeShove(car, p, this)) return;
     const a = this._shoveA ??= {}, b = this._shoveB ??= {}, hit = this._shoveHit ??= {};
     const mass = car.drive?.mass || 1500;
     a.x = pos.x; a.z = pos.z; a.sin = sin; a.cos = cos; a.halfW = car.boxW ?? 0.86; a.halfL = car.boxL ?? 2.18; a.mass = mass;
@@ -2785,6 +2893,8 @@ class ThirdPersonControllerManager {
       const mat = this.parkedCars.dropBike?.(p), b = mat && bikeOnCar(p.kind, p.rack, mat);
       if (b) { this.bikeRacks.toss(b.x, b.y, b.z, b.yaw, p.bikeHex, p.vx * 1.2 - hit.nx * 1.5, 1.2 + dvP * 0.12, p.vz * 1.2 - hit.nz * 1.5); log(`[crash] the bike flies off a parked ${p.kind}'s rack`); }
     }
+    // what it carries on its roof or its bed thrown off too (car-cargo.js)
+    if (p.cargo && p.cargoOn && dvP > 5 && this.parkedCars.spill?.(p, p.vx * 1.2 - hit.nx * 1.5, 1.2 + dvP * 0.12, p.vz * 1.2 - hit.nz * 1.5)) log(`[crash] the cargo flies off a parked ${p.kind}`);
     if (dvP > OTHER_TUMBLE_DV && this.parkedCars.tumble?.(p, -hit.nx, -hit.nz, dvP, hit.x, hit.z, tumbleBody(car.kind || this.carLook?.kind).b)) log(`[crash] a parked ${p.kind} is hit at ${Math.round(dvP * 2.237)} mph`);
     car.speed = a.vx * sin + a.vz * cos;
     car.vx = a.vx - sin * car.speed;
@@ -2833,10 +2943,21 @@ class ThirdPersonControllerManager {
     body.hx = p.halfW; body.hz = p.halfL;
     const contact = this._settleContact ??= { nx: 0, nz: 0, depth: 0 };
     const y = p.collider.minY + 0.05;
+    const airborne = p.tumble && !p.tumble.rested && p.tumble.p.y - p.tumble.body.h > p.collider.minY + 0.6;
     for (const c of this.nearColliders(o.cx, o.cz, p.halfL + 6)) {
       if (c === p.collider || c.parked || c.knock?.down) continue;
+      // what a car driven at that speed goes over (a pump island's curb, a fallen limb) a shoved one goes over too
+      if (c.stepOn && c.stepOn(o.cx, o.cz, y, 'car', 0.6 + 0.055 * Math.hypot(p.vx, p.vz))) continue;
       if (!buildingContact(c, o.cx, y, o.cz, body, contact)) continue;
       const { nx, nz, depth } = contact;
+      // a hydrant, sign, mailbox or pole it runs into fast enough goes over as it would for a car driven into it
+      // (knockdowns.js), and takes some of its speed
+      // (not one a wreck's flying over, up off the ground)
+      if (c.knock && airborne) continue;
+      if (c.knock && this.knockdowns && p.vx * p.vx + p.vz * p.vz > 2.5 * 2.5) {
+        const felled = this.knockdowns.hit(c, -(p.vx * nx + p.vz * nz), p.mass, p.vx, p.vz);
+        if (felled) { p.vx *= felled.keep; p.vz *= felled.keep; continue; }
+      }
       o.cx += nx * depth; o.cz += nz * depth;
       const vn = p.vx * nx + p.vz * nz;
       if (vn < 0) {
@@ -3409,6 +3530,12 @@ class ThirdPersonControllerManager {
   // helicopter, its rotor still turning, sinks to the ground
   coastEmpty(dt) {
     const c = this.entities.car;
+    // (got out of with the nitrous open or through a burnout: it shuts, its flame out, and the wheels stop)
+    if (c && this.activeMode !== 'car' && (c.nos?.on || c.burnout)) {
+      if (c.nos) { c.nos.on = 0; c.nos.wanted = c.nos.closed = false; }
+      c.nosFlames?.userData.update(0);
+      c.burnout = c.spinSpeed = 0;
+    }
     if (c?.coasting && this.activeMode !== 'car') {
       // (riding out a crash, it's the simulation that moves it: tumbleStep)
       if (c.tumble) { c.speed = 0; c.vx = 0; c.vz = 0; c.angularVel = 0; }
@@ -3435,6 +3562,8 @@ class ThirdPersonControllerManager {
         }
       }
       if (c.trailer) { this.towTrailer(c, Math.max(dt, 1e-3)); this.poseTrailer(c, dt); }
+      // (and the car on a tow truck's lift comes along behind it: special-vehicles.js)
+      if (c.lifted) liftStep(c, dt, this);
       if (!c.airborne && Math.abs(c.speed) < 0.05 && Math.hypot(c.vx, c.vz) < 0.05) { c.coasting = false; this.stopCar(c); }
     }
     const h = this.entities.helicopter;
@@ -3781,6 +3910,8 @@ class ThirdPersonControllerManager {
     if (c.tumble) { c.speed = 0; c.vx = 0; c.vz = 0; c.angularVel = 0; }
     const D = this.roadDrive(c, c.drive || (c.drive = carDrive(this.carLook?.kind)));
     this.feelShove(c);
+    // (a bike's wheelie is laid over its pitch only as it's drawn, below: taken off again for the drive)
+    if (c.wheelieShown) { c.chassisPivot.rotation.x += c.wheelieShown; c.wheelieShown = 0; }
 
     let throttle = 0;
     if (this.keys.forward) throttle = this.keys.forward;
@@ -3789,6 +3920,20 @@ class ThirdPersonControllerManager {
     // Space, the controller's A, the touch button: the handbrake locks the back wheels
     const handbrakeInput = +(this.keys.up || 0);
     const braking = c.speed * throttle < 0 || handbrakeInput > 0;
+    // a burnout: the brake (or the handbrake) and the throttle together, stopped, in a car with an engine. The car is
+    // held where it is while its back wheels spin, smoking and laying rubber; let the brake go with the throttle still
+    // down and it launches, the wheels still spinning a moment and the tail a little loose
+    const kind = this.carLook?.kind;
+    const brakeHeld = (+this.keys.backward || 0) > 0.3 || handbrakeInput > 0;
+    const burning = !c.bike && !c.machine && !c.rig && !c.airborne && !c.tumble && !ELECTRIC_CARS.has(kind)
+      && throttle > 0.5 && brakeHeld && Math.abs(c.speed) < 2.5;
+    c.burnout = (c.burnout || 0) + ((burning ? 1 : 0) - (c.burnout || 0)) * (1 - Math.exp(-dt * (burning ? 2.5 : throttle > 0.5 ? 1.4 : 4)));
+    if (c.burnout < 0.01) c.burnout = 0;
+    if (burning) { c.speed *= Math.exp(-dt * 8); c.vx *= Math.exp(-dt * 8); c.vz *= Math.exp(-dt * 8); }
+    c.rearSpin = ((c.rearSpin || 0) + c.burnout * dt * 26) % (Math.PI * 2);
+    // (how fast the spinning back wheels would carry it, about 30 mph: the engine's revs, the gear shown and the tires'
+    // squeal go by that through a burnout, audio-sources.js, main.js)
+    c.spinSpeed = c.burnout * 13;
 
     // the nitrous, held with the throttle down and rolling: the bottle empties as it's used and fills again slowly
     // when it isn't, and its pull eases in and out (a fraction of a second), as the solenoid opens and the jets take
@@ -3796,22 +3941,34 @@ class ThirdPersonControllerManager {
     let P = D;
     if (nos) {
       const want = !!this.keys.boost && throttle > 0.3 && c.speed > 2 && nos.left > 0 && !c.airborne && !c.tumble;
-      nos.left = want ? Math.max(0, nos.left - dt / NOS.seconds) : Math.min(1, nos.left + dt / NOS.refill);
+      // under a gas station's canopy, stopped or creeping (main.js sets `pump`): filled in about a second, the gas
+      // hissing in (audio-system.js nitrous), and a puff of vapour as it's full (`vented`, counted: skid-effects.js)
+      const filling = !want && nos.pump && nos.left < 1 && Math.abs(c.speed) < 9;
+      nos.left = want ? Math.max(0, nos.left - dt / NOS.seconds) : Math.min(1, nos.left + dt / (filling ? NOS.pump : NOS.refill));
+      if (filling && nos.left >= 1) nos.vented = (nos.vented || 0) + 1;
+      nos.filling = filling && nos.left < 1;
       nos.on += ((want ? 1 : 0) - nos.on) * (1 - Math.exp(-dt * (want ? 7 : 5)));
       if (nos.on < 0.01) nos.on = 0;
-      c.nosFlames?.userData.update(nos.on);
+      nos.closed = nos.wanted && !want && nos.on > 0.4;
+      nos.wanted = want;
       if (nos.on) {
         P = this._nosDrive ??= {};
+        if (P._for !== D) for (const key in P) delete P[key];
         Object.assign(P, D);
+        P._for = D;
         P.acceleration = D.acceleration * (1 + NOS.pull * nos.on);
         P.powerSpeed = D.powerSpeed * (1 + NOS.pull * nos.on);
         P.speed = D.speed * (1 + NOS.top * nos.on);
       }
     }
 
+    this.overrun(c, dt, throttle);
+
     let steerInput = 0;
     if (this.keys.left) steerInput = this.keys.left;
     if (this.keys.right) steerInput = -this.keys.right;
+    // the front light in a wheelie: the bars do much less
+    if (c.wheelie) steerInput *= 1 - 0.65 * Math.min(1, c.wheelie / 0.12);
 
     // a trailer shoved since the last step (traffic.js runs into it): the push goes on through the hitch
     const tr = c.trailer;
@@ -3846,7 +4003,8 @@ class ThirdPersonControllerManager {
       const sideways = vx * cos - vz * sin;
       // in the air the wheels push on nothing: the car keeps its way and its spin
       const air = c.airborne;
-      let speed = air ? forward : driveSpeed(forward, throttle, step, P);
+      // (held on the brakes through a burnout: the engine's pull goes into the spinning wheels)
+      let speed = air ? forward : driveSpeed(forward, burning ? 0 : throttle, step, P);
       // locked back wheels scrub speed off and let go of the road sideways, so the tail swings out
       const locked = air ? 0 : handbrakeInput * Math.min(1, Math.abs(forward) / 3);
       lockedNow = locked;
@@ -3854,21 +4012,37 @@ class ThirdPersonControllerManager {
       const acceleration = (speed - forward) / step;
       // Braking and cornering share tire grip; air resistance does not use it.
       const tireAcceleration = acceleration + D.drag * forward * Math.abs(forward);
+      // (the supercar's downforce: more grip the faster it goes, a half more by about 135 mph)
+      const downforce = D.aero ? 1 + D.aero * Math.min(1, (forward / 60) ** 2) : 1;
+      const G = D.grip * downforce;
       // Anti-lock brakes and traction control: hard braking or launching never takes more than 70% of the grip,
       // so the realistic brakes and pull still leave the tires enough to steer
-      const used = Math.min(Math.abs(tireAcceleration), 0.7 * D.grip);
-      const grip = air ? 0 : Math.sqrt(D.grip ** 2 - used ** 2);
+      const used = Math.min(Math.abs(tireAcceleration), 0.7 * G);
+      const grip = air ? 0 : Math.sqrt(G ** 2 - used ** 2);
       // A handbrake slide preserves steering while reducing lateral grip; fade it out at low speed.
       const handbrake = Math.max(locked, forward * throttle < 0 ? Math.abs(throttle) * Math.min(1, Math.abs(forward) / 5) : 0);
-      const lateralGrip = grip * (1 - (0.7 + 0.2 * locked) * handbrake);
-      const steeringGrip = air ? 0 : (grip + (D.grip - grip) * handbrake) * (1 + 0.8 * locked);
+      // The back tires let go: the muscle car's under heavy throttle in a bend (`loose`), any car's still spinning off a
+      // burnout, and the nitrous opened in a drift trims what they have (about 15%), so the slide runs on
+      const v = Math.abs(forward);
+      // (going forward, and fading out from about 65 to 110 mph)
+      const power = D.loose && throttle > 0.6 && !locked && forward > 0
+        ? D.loose * (throttle - 0.6) / 0.4 * Math.min(1, Math.abs(steerInput) / 0.6) * Math.min(1, Math.max(0, (v - 4) / 6)) * Math.min(1, Math.max(0, 1 - (v - 30) / 20)) : 0;
+      const nosDrift = nos?.on && (c.skid || 0) > 0.2 ? 0.15 * nos.on : 0;
+      const tail = (1 - 0.6 * power) * (1 - nosDrift) * (1 - 0.35 * c.burnout);
+      // the grand tourer at freeway speed: calmer steering and tires holding harder
+      const calm = D.planted ? D.planted * Math.min(1, Math.max(0, (v - 22) / 22)) : 0;
+      const lateralGrip = grip * (1 - (0.7 + 0.2 * locked) * handbrake) * tail * (1 + 0.35 * calm);
+      const steeringGrip = air ? 0 : (grip + (G - grip) * handbrake) * (1 + 0.8 * locked);
 
-      // Full lock at parking speeds, progressively less steering at road speeds.
-      const turn = D.wheelbase * D.cornering;
+      // Full lock at parking speeds, progressively less steering at road speeds (and more again with the downforce)
+      const turn = D.wheelbase * D.cornering * downforce;
       const maxSteer = Math.atan(turn / Math.max(speed * speed, turn / Math.tan(D.lock || 0.60)));
       c.steerAngle += (steerInput * maxSteer - c.steerAngle) * steerResponse;
-      const yawLimit = steeringGrip / Math.max(2, Math.abs(speed)) * (1 + 1.5 * locked);
-      const targetYaw = Math.max(-yawLimit, Math.min(yawLimit, speed * Math.tan(c.steerAngle) / D.wheelbase * (1 + 1.2 * locked)));
+      // (the loose tail swings the car round the way it's steered, never harder back the other way: caught with
+      // opposite lock it settles, it doesn't snap into a slide the other way)
+      const swing = c.steerAngle * c.angularVel >= 0 ? power : 0;
+      const yawLimit = steeringGrip / Math.max(2, Math.abs(speed)) * (1 + 1.5 * locked + 0.9 * swing) / (1 + 0.3 * calm);
+      const targetYaw = Math.max(-yawLimit, Math.min(yawLimit, speed * Math.tan(c.steerAngle) / D.wheelbase * (1 + 1.2 * locked + 0.6 * swing) / (1 + 0.35 * calm)));
       // Collision spin remains part of the yaw velocity; the tires gradually regain control.
       const yawStep = steeringGrip * 1.4 * step;
       c.angularVel += Math.max(-yawStep, Math.min(yawStep, (targetYaw - c.angularVel) * yawResponse));
@@ -3909,9 +4083,10 @@ class ThirdPersonControllerManager {
     }
     // sliding sideways fast onto a curb, the wheels leading the slide are tripped by it: played out as a rigid body
     // (startTumble, tumbleStep), up onto two wheels and maybe over
-    if (c === this.entities.car && !c.bike && !c.tumble && !c.airborne && !c.trailer) {
+    // (not a machine, which never goes over; a trail buggy, wide and low, only sliding faster: its tumbleK)
+    if (c === this.entities.car && !c.bike && !c.tumble && !c.airborne && !c.trailer && !c.machine) {
       const slip = Math.hypot(c.vx || 0, c.vz || 0);
-      if (slip > 9) {
+      if (slip > 9 * (c.tumbleK || 1)) {
         const ux = c.vx / slip, uz = c.vz / slip, sn = Math.sin(c.heading), cs = Math.cos(c.heading);
         if ([1.3, -1.3].some((f) => this.isPointOnSidewalk(c.position.x + ux * 1.05 + sn * f, c.position.z + uz * 1.05 + cs * f))) {
           log(`[crash] tripped by a curb sliding sideways at ${Math.round(slip * 2.237)} mph`);
@@ -3960,13 +4135,15 @@ class ThirdPersonControllerManager {
       }
     }
     c.chassisPivot.position.y = c.heaveY;
+    if (c.bike) this.wheelie(c, dt, throttle);
     this.feelRoad(c, dt, throttle);
     // how hard the back tires are sliding (skid-effects.js): locked by the handbrake, or the tail slipping sideways
-    c.skid = c.airborne ? 0 : Math.max(0, Math.min(1, Math.max(lockedNow * Math.min(1, Math.abs(c.speed) / 6),
+    // (and the back wheels spinning through a burnout)
+    c.skid = c.airborne ? 0 : Math.max(0, Math.min(1, Math.max(lockedNow * Math.min(1, Math.abs(c.speed) / 6), c.burnout * 0.9,
       (Math.hypot(c.vx, c.vz) - 1.5) / 4)));
 
     if (c.carState) {
-      c.carState.value.x = braking ? 1 : 0;
+      c.carState.value.x = braking || burning ? 1 : 0;
       c.carState.value.w = c.speed < -0.2 ? 1 : 0;
     }
 
@@ -3975,11 +4152,82 @@ class ThirdPersonControllerManager {
     const wheelStep = Math.sign(rawWheelStep) * Math.min(Math.abs(rawWheelStep), 0.48);
     c.wheelSpin = (c.wheelSpin + wheelStep) % (Math.PI * 2);
     for (const w of c.wheels) {
-      w.tire.rotation.x = c.wheelSpin + (w.isFront ? 0.0 : 0.55);
+      w.tire.rotation.x = c.wheelSpin + (w.isFront ? 0.0 : 0.55 + (c.rearSpin || 0));
       if (w.isFront) {
         w.steerPivot.rotation.y = c.steerAngle;
       }
     }
+    // the snowplow's blade, the tow truck's lift, the trail buggy's suspension (special-vehicles.js)
+    if (c.special) stepSpecial(c, dt, this);
+  }
+
+  // A motorbike's nitrous lifts its front: held with the throttle wide, the front comes up to about 20 degrees and is
+  // held there, a little restless; let go, or out of nitrous, and it comes back down under its own weight, landing with
+  // a thump that's felt (and heard: audio-system.js ownCar, counted in `thumps`). Pivoting on the back tire's patch on
+  // the road, laid over the bike's own pitch as it's drawn (`wheelieShown`, taken off at the start of the next step)
+  wheelie(c, dt, throttle) {
+    const nos = c.nos;
+    let w = c.wheelie || 0, v = c.wheelieVel || 0;
+    if (!nos && !w) return;
+    c.wheelieClock = (c.wheelieClock || 0) + dt;
+    const up = nos && nos.on > 0.3 && throttle > 0.6 && !c.airborne && !c.tumble && c.speed > 3 && c.speed < 45;
+    const target = up ? 0.36 * Math.min(1, nos.on * 1.4) * (0.92 + 0.08 * Math.sin(c.wheelieClock * 2.3)) : 0;
+    // lifted against a stiff, damped spring and held there; let go, it eases over and then falls the rest of the way
+    // under its own weight
+    v += (target >= w ? (target - w) * 16 - v * 7 : (target - w) * 3 - 4.5 * Math.min(1, (w - target) / 0.08) - v * 0.8) * dt;
+    w += v * dt;
+    if (w <= 0) {
+      if (v < -0.5 && c === this.entities.car && !c.airborne) {
+        const s = Math.min(1, -v / 2.4);
+        c.heaveVel -= 0.9 * s;
+        c.pitchVel += 1.4 * s;
+        c.thumps = (c.thumps || 0) + 1;
+        if (this.activeMode === 'car') {
+          rumble(this.padIndex ?? 0, Math.min(1, 0.3 + 0.5 * s), Math.min(1, 0.35 + 0.45 * s), 0.12);
+          this.jolt = Math.max(this.jolt || 0, 0.15 * s);
+        }
+      }
+      w = 0; v = 0;
+    }
+    c.wheelie = w; c.wheelieVel = v;
+    if (!w) return;
+    // turned up about the back tire's patch: the bike's middle rises as the back of it would sink
+    const back = c.wheels?.find((x) => !x.isFront)?.steerPivot.position.z ?? -0.7;
+    c.chassisPivot.rotation.x -= w;
+    c.chassisPivot.position.y += -back * Math.sin(w);
+    c.wheelieShown = w;
+  }
+
+  // Pops on the overrun (POPS): lifting off after the throttle's been held long enough for the revs to build, at a
+  // road speed, or the nitrous closing, sets off a short run of pops a few hundredths of a second apart; back on the
+  // throttle cuts the run short. Each is a flash from the pipes and is counted (`pops`, `popRowdy`) for the sound
+  overrun(c, dt, throttle) {
+    const kind = POPS[this.carLook?.kind];
+    if (kind && c.nosFlames) {
+      c.popClock = (c.popClock || 0) + dt;
+      const q = c.popQueue ??= [];
+      // (let go of within a quarter second from over 0.6: a trigger or touch stick eased off sets them off as a key does)
+      const lift = throttle < 0.15 && (c.lastThrottle || 0) >= 0.15 && (c.sinceHard ?? 9) < 0.25 && (c.popHeld || 0) > 0.6 && c.speed > 9;
+      if ((lift || c.nos?.closed) && !q.length && !c.airborne && !c.tumble && Math.random() < kind.chance) {
+        const n = 1 + Math.floor(Math.random() * kind.n);
+        let at = c.popClock + 0.03 + Math.random() * 0.05;
+        for (let i = 0; i < n; i++) { q.push(at); at += 0.05 + Math.random() * 0.11; }
+        c.popFromNos = !lift;
+      }
+      // (a run set off by the nitrous closing plays out with the throttle still down)
+      if (throttle > 0.3 && !c.popFromNos) q.length = 0;
+      while (q.length && q[0] <= c.popClock) {
+        q.shift();
+        c.nosFlames.userData.pop(kind.size * (0.75 + Math.random() * 0.45));
+        c.pops = (c.pops || 0) + 1;
+        c.popRowdy = kind.rowdy;
+        if (c === this.entities.car && this.activeMode === 'car') rumble(this.padIndex ?? 0, kind.rowdy ? 0.22 : 0.12, kind.rowdy ? 0.35 : 0.22, 0.05);
+      }
+      c.sinceHard = throttle > 0.6 ? 0 : (c.sinceHard ?? 9) + dt;
+      c.popHeld = throttle > 0.6 ? (c.popHeld || 0) + dt : c.sinceHard < 0.25 ? c.popHeld || 0 : 0;
+      c.lastThrottle = throttle;
+    }
+    c.nosFlames?.userData.update(c.nos?.on || 0, dt);
   }
 
   // The car's height: on its wheels it follows the ground, but over a crest faster than gravity can pull it down
@@ -4125,10 +4373,10 @@ class ThirdPersonControllerManager {
   }
 
   // Whether a car at (x, z, y) heading (sin, cos) has its middle, its nose or its tail up on a trailer's ramp
-  // (trailers.js rampTop, any of it over the edge)
+  // (trailers.js rampTop, any of it over the edge): one unhitched, or a rollback's bed, parked or out on the road
   onTrailerRamp(x, z, y, sin, cos) {
     const t = this.truckRigs;
-    return !!t?.loose?.length && (t.rampTop(x, z, y, 0.9) > -Infinity || t.rampTop(x + sin * 2.1, z + cos * 2.1, y, 0.9) > -Infinity
+    return !!t?.rampTop && (t.rampTop(x, z, y, 0.9) > -Infinity || t.rampTop(x + sin * 2.1, z + cos * 2.1, y, 0.9) > -Infinity
       || t.rampTop(x - sin * 2.1, z - cos * 2.1, y, 0.9) > -Infinity);
   }
 
@@ -4181,6 +4429,8 @@ class ThirdPersonControllerManager {
           const keep = Math.max(0.7, 1 - impact * 0.012);
           c.speed *= keep;
           this.reportCollision(c, groundCollider, 'building', x, ground + 0.2, z, 0, 1, 0, impact * 0.8);
+          // bottomed out hard: its underside on the road, sparks off it (wire-sparks.js)
+          if (impact > 8) this.wireSparks?.scrape(x, ground + 0.08, z, Math.sin(c.heading) * c.speed + (c.vx || 0), -impact * 0.4, Math.cos(c.heading) * c.speed + (c.vz || 0), Math.min(14, Math.round(impact)));
           rumble(0, Math.min(1, impact * 0.08), Math.min(1, impact * 0.05), 0.25);
           if (c.flightTime > 0.4) log(`[jump] ${c.flightTime.toFixed(1)} s in the air, landed at ${impact.toFixed(1)} m/s`);
         }
@@ -4659,6 +4909,7 @@ class ThirdPersonControllerManager {
     const c = this.entities.car, t = c.trailer;
     // (only stopped or creeping: the pad's up is also the siren and the zoom, and a boat let down at 60 mph isn't)
     if (this.activeMode !== 'car' || c.airborne || Math.abs(c.speed) > 4) return null;
+    if (c.special === 'wrecker') return liftAction(c, this);
     if (!t) {
       const kind = this.carLook?.kind;
       if ((kind !== 'pickup' && kind !== 'semi') || !this.truckRigs?.loose?.length) return null;

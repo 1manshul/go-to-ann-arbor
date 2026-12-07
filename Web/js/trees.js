@@ -1000,69 +1000,36 @@ function buildTreeGeometries(speciesIndex, variant, tileMeters) {
   return geos;
 }
 
-// (the leaf atlas's tile sizes, as the trees were built with)
-let TILE_METERS = null;
-// An evergreen's outline (variant), from its full-detail foliage as buildTreeGeometries places it: [height, radius]
-// from its lowest boughs to its top, each the reach of most of its needles at that height, a tenth in
-function evergreenProfile(variant) {
-  const SP = SPECIES[6], seed = 7919 * 7 + 104729 * (variant + 1);
-  const branches = growTree(SP, seed), tips = [];
-  for (const b of branches) if (b.level === 3) tips.push(b.pts[b.pts.length - 1]);
-  const cards = placeCards(SP, branches, 0, TILE_METERS || [1, 1, 1, 1], mulberry32(seed ^ 0x5bd1e995), makeCrown(tips));
-  const at = cards.map((c) => c.at.clone().addScaledVector(c.up, c.size * 0.6));
-  let lo = Infinity, hi = -Infinity;
-  for (const p of at) { lo = Math.min(lo, p.y); hi = Math.max(hi, p.y); }
-  const N = 12, out = [];
-  for (let i = 0; i <= N; i++) {
-    const y = lerp(lo + 0.3, hi - 0.2, i / N), band = (hi - lo) / N;
-    const r = at.filter((p) => Math.abs(p.y - y) < band).map((p) => Math.hypot(p.x, p.z)).sort((a, b) => a - b);
-    out.push([y, r.length ? r[Math.floor(r.length * 0.8)] * 0.9 : 0.15]);
-  }
-  // (never wider above than below: a cone)
-  for (let i = out.length - 2; i >= 0; i--) out[i][1] = Math.max(out[i][1], out[i + 1][1] * 0.98);
-  // (from a little off the ground, and to its tip, where the strings come together)
-  const kept = out.filter(([y]) => y > 0.6);
-  kept.push([hi + 0.15, 0.12]);
-  return kept;
-}
-// Christmas lights on a tree of a species and variant, in its own frame (holidays.js): wound round and down an
-// evergreen's cone in many colors, or round the trunk and limbs of any other in warm white
+// Christmas lights on a tree of a species and variant, in its own frame (holidays.js): round the trunk and limbs in
+// warm white
 const treeLights = new Map();
 function treeLightsGeometry(sp, variant) {
   const key = sp * 2 + variant;
   if (treeLights.has(key)) return treeLights.get(key);
   const strings = new LightStrings();
-  if (sp === 6) {
-    // round this tree's own foliage, as it grows (the variant's): at each height, a little inside how far its
-    // needles reach there, so the strings lie in the boughs and follow the cone, not a cone of their own
-    const prof = evergreenProfile(variant), pts = [], rad = [];
-    for (const [y, r] of prof) { pts.push(new V3(0, y, 0)); rad.push(r); }
-    windRound(strings, pts, rad, 1.05, 1, 0, 26);
-  } else {
-    for (const b of growTree(SPECIES[sp], 7919 * (sp + 1) + 104729 * (variant + 1))) {
-      if (b.level > 1) continue;
-      // the trunk from the ground, the limbs to most of the way out
-      const n = b.level === 0 ? b.pts.length : Math.ceil(b.pts.length * 0.8);
-      windRound(strings, b.pts.slice(0, n), b.rad.slice(0, n), b.level === 0 ? 0.34 : 0.42, 0);
-    }
+  for (const b of growTree(SPECIES[sp], 7919 * (sp + 1) + 104729 * (variant + 1))) {
+    if (b.level > 1) continue;
+    // the trunk from the ground, the limbs to most of the way out
+    const n = b.level === 0 ? b.pts.length : Math.ceil(b.pts.length * 0.8);
+    windRound(strings, b.pts.slice(0, n), b.rad.slice(0, n), b.level === 0 ? 0.34 : 0.42, 0);
   }
   const g = strings.geometry();
   treeLights.set(key, g);
   return g;
 }
-// Main Street's trees, as the city lights them, some evergreens, and a few others
+// Main Street's trees, as the city lights them
 // (Lamp: downtown's street trees nearly all lit: Main Street's, and the blocks from Ashley to State and Huron to
-// William, State Street's along campus and Kerrytown's; elsewhere only a home's yard or street tree now and then, none in
-// the woods, the parks or the cemeteries: `wild`, city-grid.js)
+// William, State Street's along campus and Kerrytown's; none elsewhere)
 const DOWNTOWN = [[-140, 640, -210, 215], [590, 665, -210, 460], [-20, 140, -600, -190]];
 function litTree(t, sp) {
-  if (t.wild) return false;
+  // (no evergreens, and none in the yards: the homes' lights are on the houses)
+  if (t.wild || sp === 6) return false;
   const h = hashPos(t.x, 9.7, t.z);
   if (!t.likeStreet) {
     if (Math.abs(t.x) < 45 && t.z > -330 && t.z < 420) return h < 0.9;
     if (DOWNTOWN.some(([x0, x1, z0, z1]) => t.x > x0 && t.x < x1 && t.z > z0 && t.z < z1)) return h < 0.75;
   }
-  return h < (sp === 6 ? 0.045 : 0.008);
+  return false;
 }
 const LIT_FAR = 420;
 
@@ -1139,7 +1106,6 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
   bakeLitter(sites);
 
   // Geometries: [species][variant][lod]
-  TILE_METERS = atlas.tileMeters;
   const geos = SPECIES.map((_, s) => [0, 1].map((v) => buildTreeGeometries(s, v, atlas.tileMeters)));
   const clearOfBuildings = createTreeClearance(colliders);
   const treeBounds = geos.map((variants) => variants.map((levels) => {

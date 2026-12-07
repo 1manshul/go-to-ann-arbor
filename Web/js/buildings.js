@@ -447,7 +447,7 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
       const box = (cx, cz, hx, hz, minY, maxY, roofs) => {
         const ex = Math.abs(ax) * hx + Math.abs(az) * hz, ez = Math.abs(az) * hx + Math.abs(ax) * hz;
         colliders.push({ minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez, minY, maxY,
-          obb: { cx, cz, hx, hz, cs: ax, sn: -az }, roofs });
+          obb: { cx, cz, hx, hz, cs: ax, sn: -az }, roofs, wall: { look: 'stone' } });
       };
       if (lay.rect) {
         box(plan.cx, plan.cz, lay.hl, lay.hw, minGround, lay.ridge, [{ cx: plan.cx, cz: plan.cz, ax, az, bx: -az, bz: ax,
@@ -457,7 +457,7 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
         const xs = polygon.outer.map((p) => p.x), zs = polygon.outer.map((p) => p.z);
         if (!lay.rect) {
           colliders.push({ minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs),
-            minY: minGround, maxY: ground + b.height + 0.22, polygon });
+            minY: minGround, maxY: ground + b.height + 0.22, polygon, wall: { look: 'stone' } });
         }
         detail.footprints.push({ h: b.height + 0.22, pts: polygon.outer, holes: polygon.holes });
       }
@@ -488,7 +488,7 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
       for (const polygon of b.polygons) {
         const xs = polygon.outer.map((p) => p.x), zs = polygon.outer.map((p) => p.z);
         const collider = { minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs),
-          minY: minGround, maxY: ground + b.height + 0.22, polygon };
+          minY: minGround, maxY: ground + b.height + 0.22, polygon, wall: { look: 'siding' } };
         record.collider ||= collider; // houses.js gives it its roofs' shapes, for the helicopter to land on
         colliders.push(collider);
       }
@@ -562,7 +562,7 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
     for (const polygon of b.polygons) {
       const xs = polygon.outer.map((p) => p.x), zs = polygon.outer.map((p) => p.z);
       const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
-      colliders.push({ minX, maxX, minZ, maxZ, minY: minGround, maxY: ground + top, polygon });
+      colliders.push({ minX, maxX, minZ, maxZ, minY: minGround, maxY: ground + top, polygon, wall: { look: 'block' } });
       detail.footprints.push({ h: top, pts: polygon.outer, holes: polygon.holes });
     }
     // (no fire escapes: the survey gives no building's year to tell a pre-war walk-up by, so none was ever placed)

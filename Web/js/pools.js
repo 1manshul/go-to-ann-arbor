@@ -267,7 +267,10 @@ function createPools(group, data) {
   // (Lamp: a public pool's fence: chain link hung with a blue windscreen, as the city's pools are, 1.5 m out from its
   // deck, on galvanized posts)
   const screen = { pos: [], idx: [] }, posts = [], colliders = [];
-  const ropes = [], ladders = [], blocks = [], chairs = [];
+  // (each run of it between two posts drawn as one instance of a quad, `segs`: so a panel can be knocked down by itself,
+  // torn off its posts and laid flat by a car hitting it at about 25 mph: knockdowns.js)
+  const segs = [];
+  const panels = [];  const ropes = [], ladders = [], blocks = [], chairs = [];
   // a seat facing `in` (x, z) at (x, y, z): its yaw turns local +z that way
   const facing = (inX, inZ) => Math.atan2(inX, inZ);
 
@@ -458,18 +461,36 @@ function createPools(group, data) {
         const [ax, az] = ring[i], [bx, bz] = ring[(i + 1) % m], l = Math.hypot(bx - ax, bz - az);
         if (l > gl) { gl = l; gate = i; }
       }
+      let P = null;
       for (let i = 0; i < m; i++) {
-        if (i === gate) continue;
-        const a = sb + i * 2, b = sb + ((i + 1) % m) * 2;
-        screen.idx.push(a, b, a + 1, a + 1, b, b + 1);
+        if (i === gate) { P = null; continue; }
         const [ax, az] = ring[i], [bx, bz] = ring[(i + 1) % m], len = Math.hypot(bx - ax, bz - az);
+        const at = segs.length;
+        segs.push([screen.pos[(sb + i * 2) * 3], screen.pos[(sb + i * 2) * 3 + 1], screen.pos[(sb + i * 2) * 3 + 2],
+          screen.pos[(sb + ((i + 1) % m) * 2) * 3], screen.pos[(sb + ((i + 1) % m) * 2) * 3 + 1], screen.pos[(sb + ((i + 1) % m) * 2) * 3 + 2]]);
         if (len < 0.2) continue;
         const ux = (bx - ax) / len, uz = (bz - az) / len, hx = len / 2, hz = 0.1, cx = (ax + bx) / 2, cz = (az + bz) / 2;
         const ex = Math.abs(ux) * hx + Math.abs(uz) * hz, ez = Math.abs(uz) * hx + Math.abs(ux) * hz;
         const y0 = Math.min(groundHeight(ax, az), groundHeight(bx, bz));
-        colliders.push({ minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez, minY: y0 - 0.3, maxY: y0 + LIFT.lawn + 2.1,
-          obb: { cx, cz, hx, hz, cs: ux, sn: -uz }, thin: true });
+        // a panel of about 3.5 m, the segments along it one piece; a new one round a corner, not one bent round it
+        if (!P || P.len >= 3 || P.ux * ux + P.uz * uz < 0.85) {
+          P = { segs: [], cols: [], len: 0, sx: 0, sz: 0, n: 0, nx: 0, nz: 0, mesh: null };
+          P.knock = { kind: 'poolfence', x: 0, z: 0, g: y0 + LIFT.lawn, height: 2, parts: [], down: false,
+            // (laid over square to its line, away from the car; the rest of the panel out of the way with it)
+            aim: (dx, dz) => (dx * P.nx + dz * P.nz >= 0 ? [P.nx, P.nz] : [-P.nx, -P.nz]),
+            out: () => { for (const c of P.cols) c.maxY = -1e6; } };
+          panels.push(P);
+        }
+        const c = { minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez, minY: y0 - 0.3, maxY: y0 + LIFT.lawn + 2.1,
+          obb: { cx, cz, hx, hz, cs: ux, sn: -uz }, thin: true, knock: P.knock };
+        colliders.push(c);
+        P.segs.push(at); P.cols.push(c); P.len += len; P.ux = ux; P.uz = uz;
+        P.knock.parts.push(null, at); // (the screen's instance, set once it's made)
+        P.sx += cx * len; P.sz += cz * len; P.nx += uz * len; P.nz -= ux * len;
+        P.knock.x = P.sx / P.len; P.knock.z = P.sz / P.len;
+        P.knock.g = Math.min(P.knock.g, y0 + LIFT.lawn);
       }
+      for (const Q of panels) { const l = Math.hypot(Q.nx, Q.nz) || 1; Q.nx /= l; Q.nz /= l; }
     }
 
     // ladders down the long walls, two metres in from each end (one near the deep end in a small pool)
@@ -555,15 +576,23 @@ function createPools(group, data) {
     const rimMesh = mesh({ position: [rim.pos, 3] }, rim.idx, copingMaterial(), 'Pool coping', true);
     rimMesh.castShadow = true;
     if (deck.idx.length) mesh({ position: [deck.pos, 3], tw: [deck.tw, 2] }, deck.idx, deckMaterial(), 'Pool deck');
-    if (screen.idx.length) {
-      const sg = new THREE.BufferGeometry();
-      sg.setAttribute('position', new THREE.Float32BufferAttribute(screen.pos, 3));
-      sg.setIndex(screen.idx);
-      sg.computeVertexNormals();
-      const sm = new THREE.Mesh(sg, new THREE.MeshStandardNodeMaterial({ color: 0x1f4878, roughness: 0.85, side: THREE.DoubleSide }));
+    if (segs.length) {
+      // a unit quad, turned and sheared onto each run between two posts (their feet may stand at different heights)
+      const quad = new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5, 0);
+      const sm = new THREE.InstancedMesh(quad, new THREE.MeshStandardNodeMaterial({ color: 0x1f4878, roughness: 0.85, side: THREE.DoubleSide }), segs.length);
+      const M = new THREE.Matrix4(), u = new THREE.Vector3(), v = new THREE.Vector3(), w = new THREE.Vector3();
+      segs.forEach(([ax, ay, az, bx, by, bz], i) => {
+        u.set(bx - ax, by - ay, bz - az); v.set(0, 1.87, 0);
+        w.crossVectors(u, v).normalize();
+        sm.setMatrixAt(i, M.makeBasis(u, v, w).setPosition(ax, ay, az));
+      });
+      sm.instanceMatrix.needsUpdate = true;
+      sm.computeBoundingSphere();
       sm.name = 'Pool fence screen';
       sm.castShadow = sm.receiveShadow = true;
+      sm.userData.cullDistance = 500; // (hidden far off, square by square, with the town's other small things)
       group.add(sm);
+      for (const P of panels) for (let k = 0; k < P.knock.parts.length; k += 2) P.knock.parts[k] = sm;
       const pg = mergeGeometries(posts.map(([x, y, z]) => new THREE.CylinderGeometry(0.035, 0.035, 2.1, 6).translate(x, y + 1.05, z)));
       const pm = new THREE.Mesh(pg, new THREE.MeshStandardNodeMaterial({ color: 0x9a9d9e, roughness: 0.5, metalness: 0.6 }));
       pm.name = 'Pool fence posts';

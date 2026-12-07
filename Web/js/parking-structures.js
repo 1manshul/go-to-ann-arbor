@@ -32,8 +32,11 @@ const INSET = 0.07;
 // the precast double tees' stems under every deck, a stem every RIB_EVERY metres
 const RIB = 0.42, RIB_W = 0.16, RIB_EVERY = 1.2;
 // the roof's raised corner: a wedge across it, flat this far in from the corner along its bisector, at the full rise
-// (well over the cap, so a car's nose clears the railing before it gets there) this close, laid in cells this big
-const BANK = { reach: 9, full: 3.4, rise: PARAPET + 0.4, cell: 0.6 };
+// (well over the cap) this close: far enough in that a car's back wheels are up on it too before its nose reaches the
+// railing, so the whole car is over the cap; laid in cells this big. `lane`: the run-up to it kept clear of stalls, this
+// far either side of the bisector and at least `run` long, clear of the ramp bay and the stair tower; `off`: how far out
+// past the corner nothing of the survey's stands as high as the roof, so a run off it flies out over the street
+const BANK = { reach: 11, full: 5.4, rise: PARAPET + 0.45, cell: 0.6, lane: 2.6, run: 3, off: 45 };
 const flat = (g) => { g.deleteAttribute('uv'); return g.index ? g.toNonIndexed() : g; };
 const hash = (x, z, k = 0) => { const v = Math.sin(x * 12.9898 + z * 78.233 + k * 37.719) * 43758.5453; return v - Math.floor(v); };
 
@@ -96,7 +99,7 @@ function surveyed(poly, minX, maxX, minZ, maxZ) {
 function createParkingStructures(group, data) {
   group.name = 'ParkingStructures';
   const S = data?.structures || [];
-  const colliders = [], footprints = [], stalls = [], built = [];
+  const colliders = [], footprints = [], stalls = [], built = [], launches = [];
   const stripes = [], stops = [], fixtures = [], heads = [], ribSets = [];
   const bucket = new Map(), CELL = 64;
   let floors = 0;
@@ -298,6 +301,10 @@ function createParkingStructures(group, data) {
     }
     // one corner of the roof rises gently over the railing: the open corner (clear of the bay and the tower) with the
     // longest walls, the deck swelling across it from flat BANK.reach in to over the cap, so a car run into it rides up and off
+    const neighbours = REAL_BUILDINGS.filter((n) => !blocks.includes(n) && n.polygons?.length
+      && n.maxX > minX - BANK.off - 5 && n.minX < maxX + BANK.off + 5 && n.maxZ > minZ - BANK.off - 5 && n.minZ < maxZ + BANK.off + 5);
+    // a block's top as buildings.js stands it: on the highest ground round its outline
+    const topOf = (n) => n._top ??= n.polygons.reduce((h, p) => p.outer.reduce((m, q) => Math.max(m, groundHeight(q.x, q.z)), h), groundHeight(n.cx, n.cz)) + (n.height || 0) + 0.25;
     const area2 = ring.reduce((sum, p, i) => { const q = ring[(i + 1) % ring.length]; return sum + p.x * q.z - q.x * p.z; }, 0);
     const banks = [];
     for (let i = 0; i < ring.length; i++) {
@@ -314,17 +321,35 @@ function createParkingStructures(group, data) {
       const l1 = Math.hypot(e1x, e1z), l2 = Math.hypot(e2x, e2z);
       let ix = -e1x / l1 + e2x / l2, iz = -e1z / l1 + e2z / l2;
       const il = Math.hypot(ix, iz) || 1; ix /= il; iz /= il;
-      // its whole run in from the corner on the roof's deck
-      let clear = true;
-      for (let t = 1; t <= BANK.reach + 4 && clear; t += 1) {
-        const [pu, pv] = local(b.x + ix * t, b.z + iz * t);
-        clear = polygonContains(poly, b.x + ix * t, b.z + iz * t) && Math.hypot(Math.max(uA - pu, 0, pu - uB), Math.max(v0 - pv, 0, pv - v1)) > 2;
+      // its run in from the corner on the roof's deck, a car's width either side, clear of the bay and the tower: as
+      // far as it goes, up to 45 m, and at least the rise and BANK.run more
+      let run = 0;
+      for (let t = 1; t <= 45; t += 1) {
+        // (its sides from where the rise begins: nearer the corner the walls close in on them)
+        const ok = (t < BANK.reach ? [0] : [-BANK.lane, 0, BANK.lane]).every((s) => {
+          const x = b.x + ix * t - iz * s, z = b.z + iz * t + ix * s, [pu, pv] = local(x, z);
+          return polygonContains(poly, x, z) && Math.hypot(Math.max(uA - pu, 0, pu - uB), Math.max(v0 - pv, 0, pv - v1)) > 2
+            && !(tower && Math.abs(pu - tower.u) < TOWER / 2 + 1.5 && Math.abs(pv - tower.v) < TOWER / 2 + 1.5);
+        });
+        if (!ok) break;
+        run = t;
       }
-      if (clear) banks.push({ x: b.x, z: b.z, u, v, ix, iz, size: Math.min(l1, l2) });
+      if (run < BANK.reach + BANK.run) continue;
+      // and off it: nothing of the survey's (but the blocks this stands in) rising into the way a fast run flies, from
+      // the corner's rise in (a block overlapping the roof) to across the street (a car off it at about 50 mph)
+      let open = true;
+      for (let t = -BANK.reach; t <= BANK.off && open; t += 1.5) for (const s of [-3, 0, 3]) {
+        const x = b.x - ix * t - iz * s, z = b.z - iz * t + ix * s;
+        const fly = t <= 0 ? roofY + 0.3 : roofY + 1.5 + 0.35 * t - 0.0101 * t * t - 0.5;
+        if (neighbours.some((n) => x >= n.minX && x <= n.maxX && z >= n.minZ && z <= n.maxZ && n.polygons.some((p) => polygonContains(p, x, z))
+          && topOf(n) > fly)) { open = false; break; }
+      }
+      if (open) banks.push({ x: b.x, z: b.z, u, v, ix, iz, run, size: Math.min(l1, l2) });
     }
-    banks.sort((p, q) => q.size - p.size);
+    banks.sort((p, q) => Math.min(q.run, 40) + q.size * 0.2 - Math.min(p.run, 40) - p.size * 0.2);
     banks.length = Math.min(banks.length, 1);
     const inBay = (u, v) => u >= uA && u <= uB && v >= v0 && v <= v1;
+    for (const k of banks) launches.push({ x: k.x, z: k.z, ix: k.ix, iz: k.iz, y: roofY, run: k.run });
     // how far the roof stands above its deck at (x, z)
     const bank = (x, z) => {
       if (!banks.length) return 0;
@@ -383,10 +408,15 @@ function createParkingStructures(group, data) {
       const [u, v] = local(x, z);
       return Math.abs(u - tower.u) < TOWER / 2 + 2.8 && Math.abs(v - tower.v) < TOWER / 2 + 2.8;
     };
+    // the run-up to the raised corner, kept clear of the roof's stalls (a parked car's half length past the lane)
+    const inLane = (x, z) => banks.some((k) => {
+      const t = (x - k.x) * k.ix + (z - k.z) * k.iz;
+      return t > 0 && t < k.run + 2 && Math.abs(-(x - k.x) * k.iz + (z - k.z) * k.ix) < BANK.lane + 2.6;
+    });
     for (let k = 0; k <= topK; k++) {
       for (let i = 0; i < s.stalls.length; i += 3) {
         const x = s.stalls[i], z = s.stalls[i + 1], yaw = s.stalls[i + 2];
-        if (inTower(x, z) || (k === topK && bank(x, z) > 0)) continue;
+        if (inTower(x, z) || (k === topK && (bank(x, z) > 0 || inLane(x, z)))) continue;
         const y = k === 0 ? groundHeight(x, z) + LIFT.lawn + 0.02 : deckY(k) + 0.006;
         const fx = Math.sin(yaw), fz = Math.cos(yaw), ax = Math.cos(yaw), az = -Math.sin(yaw);
         for (const side of [-1, 1]) stripes.push([x + ax * side * 1.3, y, z + az * side * 1.3, yaw]);
@@ -505,7 +535,7 @@ function createParkingStructures(group, data) {
     return !!list && list.some((r) => x >= r.minX && x <= r.maxX && z >= r.minZ && z <= r.maxZ && polygonContains(r.poly, x, z));
   };
   log(`[parking structures] ${built.length} structures, ${floors} floors, ${stalls.length} cars parked in them`);
-  return { count: built.length, colliders, footprints, stalls, top, ceiling, inside };
+  return { count: built.length, colliders, footprints, stalls, launches, top, ceiling, inside };
 }
 
 async function buildParkingStructures(group) {

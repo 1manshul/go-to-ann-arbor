@@ -7,7 +7,8 @@
 //     and abutments), and 40 m on from each end of its own bridge, where the deck's barrier begins;
 //   - W-beam where the ground beside the shoulder falls more than 2 m (an embankment), and round the outside of a
 //     ramp's curve tighter than 150 m (the cloverleaf loops);
-//   - cable barrier down the middle of a grass median over 10 m wide on US-23 and I-94, concrete in one under 6 m;
+//   - (off for now, MEDIANS) cable barrier down the middle of a grass median over 10 m wide on US-23 and I-94,
+//     concrete in one under 6 m;
 //   - never across another road (a ramp merging, a street at a junction): a barrier stops where another road's
 //     surface begins; a guardrail's ends turned down to the ground over its last 4 m.
 // Merged into 300 m tiles per material, culled by distance (scene-culling.js, TIER.farCut). Solid to the player's car
@@ -20,6 +21,8 @@ import { groundHeight, deckTop, streetDeckTop } from './terrain.js';
 import { TIER } from './device-tier.js';
 import { log } from '../lamp-game.js';
 
+// the medians' cable and concrete barriers: off, the medians open
+const MEDIANS = false;
 const STEP = 2;             // metres between samples along a carriageway
 const OUT = 0.7;            // a barrier's line past the road's edge (GEO's width takes in the shoulders)
 const NEAR_BRIDGE = 45;     // guardrail either side of a bridge over the carriageway
@@ -201,15 +204,16 @@ function buildFreewayBarriers(group) {
         }
         // round the outside of a tight ramp curve (curving away from this side)
         if (L.cls === 5 && Math.abs(p.k) > TIGHT && Math.sign(p.k) === -side) want = true;
-        // in a median the cable or concrete barrier stands instead, but a pier there still wants its guardrail
+        // in a median the cable or concrete barrier stands instead (or nothing), but a pier there still wants its guardrail
         if (m && !(nearBridge[i] && m.d - (half + m.w / 2) > 6)) want = false;
         flags.push(want);
         pts.push({ x, y, z, nx: lx, nz: lz });
       }
       pushRuns(runs.guard, flags, pts);
     }
-    // the median's own barrier, laid once (from the link of the two with the lower id), down its middle
-    if (L.dir !== 0 && L.cls === 0) {
+    // the median's own barrier, laid once (from the link of the two with the lower id), down its middle (Lamp: none for
+    // now: the medians are left open, MEDIANS)
+    if (MEDIANS && L.dir !== 0 && L.cls === 0) {
       for (const kind of ['cable', 'concrete']) {
         const flags = [], pts = [];
         for (let i = 0; i < S.length; i++) {

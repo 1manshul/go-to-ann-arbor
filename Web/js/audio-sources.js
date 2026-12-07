@@ -12,9 +12,14 @@ const unit = (value) => Math.max(0, Math.min(1, Number.isFinite(value) ? value :
 // The voice each kind of car speaks with (the kinds as traffic.js's CAR_KINDS names them): the electric ones a motor's
 // whine over their tires, never an engine's revs and gear changes; SUVs, pickups and vans the bigger engine
 const ELECTRIC = new Set(['evsedan', 'evhatch', 'evsuv', 'evpickup', 'wedgetruck']);
-const BIG = new Set(['suv', 'wagon', 'pickup', 'van', 'muscle', 'gt']);
-const carVoice = (kind, engine) => ELECTRIC.has(kind) ? 'electric' : engine;
-const ownCarVoice = (kind) => ELECTRIC.has(kind) ? 'electric' : BIG.has(kind) ? 'suv' : 'sedan';
+const BIG = new Set(['suv', 'wagon', 'pickup', 'van']);
+// and the fast cars their own engines (audio-synthesis.js): a lopey cross-plane V8, a high-revving exotic, a turbo four
+const FAST = { muscle: 'v8', gt: 'v8', supercar: 'exotic', sports: 'exotic', coupe: 'turbo4',
+  // (and the trail buggy its rorty turbo four behind the seats, special-vehicles.js)
+  buggy: 'turbo4' };
+const carVoice = (kind, engine) => ELECTRIC.has(kind) ? 'electric' : FAST[kind] || engine;
+// (the roadster a free-revving four of its own, not the sedan's)
+const ownCarVoice = (kind) => ELECTRIC.has(kind) ? 'electric' : FAST[kind] || (kind === 'roadster' ? 'na4' : BIG.has(kind) ? 'suv' : 'sedan');
 const seedAt = (index) => ((Math.imul(index + 1, 2654435761) >>> 0) / 4294967296);
 // Patrol cars mostly cruise quietly: traffic.js sets `isPolice` only while a cruiser is on a call, so the siren
 // sounds exactly when it runs lights
@@ -100,6 +105,8 @@ class CityAudioSources {
     this.controllers = controllerManager;
     this.players = Object.values(controllerManager.entities);
     this.cars = trafficSystem.cars;
+    // Lamp: the police helicopter over the player while they're wanted (police-heli.js)
+    this.policeHeli = trafficSystem.policeHeli;
     this.buses = trafficSystem.buses;
     this.peds = trafficSystem.peds;
     this.highwayCars = highwayTraffic.cars;
@@ -203,7 +210,9 @@ class CityAudioSources {
         if ((entity.type === 'kayak' && !(motorboat && player)) || (!player && (entity.type === 'cyclist' || entity.type === 'car'))) continue;
         // a truck or excavator from the road work (or the airport's airstairs truck) has a heavy diesel
         // the player's own car by the kind they're in
-        const kind = entity.type === 'car' ? (entity.bike ? (entity.quiet ? 'cyclist' : 'moto') : entity.machine || entity.rig === 'semi' ? 'truck'
+        // (the sport bike an inline four of its own, not the twin of the other motorbikes)
+        const sportbike = entity === this.controllers.entities.car && this.controllers.carLook?.kind === 'sportbike';
+        const kind = entity.type === 'car' ? (entity.bike ? (entity.quiet ? 'cyclist' : sportbike ? 'inline4' : 'moto') : entity.machine || entity.rig === 'semi' ? 'truck'
           : ownCarVoice(entity === this.controllers.entities.car ? this.controllers.carLook?.kind : null)) : motorboat ? 'moto' : entity.type;
         const helicopter = kind === 'helicopter';
         const verticalSpeed = player && helicopter ? helicopterVerticalSpeed(entity) : 0;
@@ -211,11 +220,11 @@ class CityAudioSources {
         const gain = player ? 1 : helicopter ? 0.22 : 0.5;
         const range = helicopter ? (player ? 500 : 200) : 160;
         // a motorbike is a voice of its own (the sound of a car the player had doesn't carry over)
-        this.motor(entity.bike ? entity.chassisPivot ?? entity : entity, kind, x, y + (helicopter ? 2.66 : 0.7), z, player ? motorboat ? entity.speed * 0.4 : entity.speed : 0, load, entity.heading,
+        this.motor(entity.bike ? entity.chassisPivot ?? entity : entity, kind, x, y + (helicopter ? 2.66 : 0.7), z, player ? motorboat ? entity.speed * 0.4 : Math.max(entity.speed, entity.spinSpeed || 0) : 0, load, entity.heading,
           false, player, seedAt(i), false, gain, range, verticalSpeed);
         // the player's cruiser or ambulance with its siren on (main.js toggleSiren): first of the sirens, never dropped
         // for traffic's; softer than a passing cruiser's from the follow view, softer still from inside
-        if (player && entity.type === 'car' && entity.siren) {
+        if (player && entity.type === 'car' && entity.siren && entity.sirenKind !== 'beacon') {
           const siren = this.sirens.take(-1);
           if (siren) {
             writeMotor(siren, entity, 'siren', x, y + 1.2, z, entity.speed, 0, entity.heading, true, seedAt(i), false,
@@ -226,6 +235,9 @@ class CityAudioSources {
       }
     }
 
+    const ph = this.policeHeli;
+    if (ph?.active) this.motor(ph, 'helicopter', ph.position.x, ph.position.y + 2.66, ph.position.z, ph.speed, 0.6, ph.heading,
+      false, false, seedAt(997), false, 0.8, 700);
     this.streetVehicles(this.cars, elapsed, 100);
     this.streetVehicles(this.buses, elapsed, 1000);
     for (let i = 0; i < this.highwayCars.length; i++) {

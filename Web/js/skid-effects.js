@@ -8,7 +8,8 @@ import { ROAD_LAYER_PULL } from './ground-lifts.js';
 // streak laid behind each back wheel, fading the longer it's been on the road, and white tire smoke boiling up from
 // the wheels, swelling and drifting as it thins. `car.skid` (controllers.js) says how hard they slide, 0 to 1. On a wet
 // road (`car.roadWet`, road-feel.js) the back wheels throw up a thin spray at speed instead, low and short-lived, the
-// slide's smoke is that spray too, and the rubber laid is fainter.
+// slide's smoke is that spray too, and the rubber laid is fainter. A burnout (`car.burnout`) smokes and darkens the road
+// under the back wheels on the spot, and filling the nitrous bottle at a gas station ends in a puff of vapour.
 
 const MAX_MARKS = 1600, MAX_SMOKE = 320;
 const MARK_WIDTH = 0.26, MARK_FADE = 40; // m, seconds a streak takes to fade from the road
@@ -85,6 +86,24 @@ function createSkidEffects(scene) {
     marks.instanceMatrix.needsUpdate = true;
   }
 
+  // (the count last seen, and on which car: a different car's count is only taken in, never a purge)
+  let ventedSeen = null, ventedCar = null, puffing = false;
+  function vent(car) {
+    puffing = true;
+    const sin = Math.sin(car.heading), cos = Math.cos(car.heading), back = (car.boxL || 2.2) - 0.3;
+    for (let i = 0; i < 9; i++) {
+      const s = S[smokeCursor]; smokeCursor = (smokeCursor + 1) % MAX_SMOKE;
+      const across = (random() - 0.5) * 1.2;
+      s.x = car.position.x - sin * back + cos * across; s.z = car.position.z - cos * back - sin * across;
+      s.y = car.position.y + 0.55 + random() * 0.2; s.age = 0;
+      // thrown out sideways and up from the purge, and slowed fast by the air
+      const out = 1.2 + random() * 1.4;
+      s.vx = cos * Math.sign(across || 1) * out - sin * 0.6; s.vz = -sin * Math.sign(across || 1) * out - cos * 0.6;
+      s.vy = 0.7 + random() * 0.8;
+      s.r = 0.22 + random() * 0.14; s.life = 0.8 + random() * 0.5; s.k = 0.85; s.grow = 4;
+    }
+  }
+
   function update(dt, car, driving, camera) {
     dt = Math.min(dt, 0.05);
     // none while the car rides out a crash (controllers.js tumbleStep) or is off the ground: its wheels aren't on the
@@ -93,8 +112,14 @@ function createSkidEffects(scene) {
     const wet = wetNow = driving && car && !car.bike && !car.airborne ? car.roadWet || 0 : 0;
     const fast = Math.abs(car?.speed || 0);
     const spraying = wet > 0.3 && fast > 7;
+    // the nitrous bottle filled under a gas station's canopy (controllers.js, `nos.vented` counts them): a short puff
+    // of white vapour from the back of the car, rising and gone in a second or so
+    const vented = car?.nos?.vented || 0;
+    if (car?.nos !== ventedCar) { ventedCar = car?.nos ?? null; ventedSeen = null; }
+    if (driving && vented !== ventedSeen && ventedSeen != null) vent(car);
+    ventedSeen = vented;
     // nothing sliding, spraying, laid or drifting: nothing to do
-    if (skid < 0.15 && !spraying && !markCount && !smoke.count) { wheelsLast[0].on = wheelsLast[1].on = false; return; }
+    if (skid < 0.15 && !spraying && !markCount && !smoke.count && !puffing) { wheelsLast[0].on = wheelsLast[1].on = false; return; }
     if (rearOf !== (car?.wheels ?? null)) { rearOf = car?.wheels ?? null; rear = rearOf?.filter((w) => !w.isFront) || []; }
     for (let k = 0; k < 2; k++) {
       const a = wheelsLast[k], w = rear[k];
@@ -105,12 +130,23 @@ function createSkidEffects(scene) {
       const y = wp.y - (car.wheelRadius ?? 0.35) + 0.03;
       if (!a.on) { a.on = true; a.x = wp.x; a.y = y; a.z = wp.z; continue; }
       if (Math.hypot(wp.x - a.x, wp.z - a.z) > 6) { a.x = wp.x; a.y = y; a.z = wp.z; continue; } // a teleport
+      // a burnout on the spot: the spinning tire darkens a short patch of road under it, every few tenths of a second
+      if ((car.burnout || 0) > 0.3 && Math.hypot(wp.x - a.x, wp.z - a.z) < SEGMENT && (a.patch = (a.patch || 0) + dt) > 0.3) {
+        a.patch = 0;
+        const sin = Math.sin(car.heading), cos = Math.cos(car.heading);
+        a.x = wp.x + sin * 0.25; a.z = wp.z + cos * 0.25; a.y = y;
+        lay(a, wp.x - sin * 0.25, y, wp.z - cos * 0.25, skid);
+        a.x = wp.x; a.z = wp.z;
+        continue;
+      }
       lay(a, wp.x, y, wp.z, skid);
     }
     // smoke boils off both back tires, more the harder they slide; on a wet road a spray comes off them instead, thrown
     // back the way the car came, and more of it the faster it goes
     const spray = wet > 0.5 || (spraying && skid <= 0.25);
-    const rate = (skid > 0.25 ? 46 * skid : 0) + (spraying ? 45 * wet * Math.min(1, (fast - 7) / 18) : 0);
+    // (the nitrous open throws up more of it, and further)
+    const boost = spraying ? car.nos?.on || 0 : 0;
+    const rate = (skid > 0.25 ? 46 * skid : 0) + (spraying ? 45 * wet * Math.min(1, (fast - 7) / 18) * (1 + 1.4 * boost) : 0);
     if (rate > 0 && rear.length) {
       smokeCarry += dt * rate;
       const sin = Math.sin(car.heading), cos = Math.cos(car.heading);
@@ -124,7 +160,8 @@ function createSkidEffects(scene) {
           const along = fast * (0.55 + random() * 0.15) * Math.sign(car.speed || 1);
           s.x -= sin * 0.4; s.z -= cos * 0.4; s.y = car.position.y + 0.12;
           s.vx = sin * along + (random() - 0.5) * 1.5; s.vz = cos * along + (random() - 0.5) * 1.5; s.vy = 0.3 + random() * 0.5;
-          s.r = 0.5 + random() * 0.3; s.life = 0.55 + random() * 0.4; s.k = 0.75; s.grow = 2.4;
+          s.vy += boost * random() * 0.8;
+          s.r = (0.5 + random() * 0.3) * (1 + 0.3 * boost); s.life = (0.55 + random() * 0.4) * (1 + 0.5 * boost); s.k = 0.75; s.grow = 2.4;
         } else {
           s.y = car.position.y + 0.25;
           s.vx = (random() - 0.5) * 1.2; s.vz = (random() - 0.5) * 1.2; s.vy = 0.5 + random() * 0.6;
@@ -163,6 +200,7 @@ function createSkidEffects(scene) {
       n++;
     }
     smoke.count = n;
+    puffing = false;
     if (n) { smoke.instanceMatrix.needsUpdate = true; fade.needsUpdate = true; }
   }
 

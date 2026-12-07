@@ -557,6 +557,24 @@ function drawPolice(ctx, x, y, r) {
   ctx.fill();
 }
 
+// Lamp: the police helicopter over the player (main.js sets `policeHeli` from traffic.js): its rotor's cross, white in
+// a dark ring, round a light flashing red and blue, turned as its blades go round
+function drawPoliceHeli(ctx, x, y, r) {
+  const t = performance.now();
+  ctx.fillStyle = 'rgba(8, 10, 16, 0.85)';
+  ctx.beginPath(); ctx.arc(x, y, r + 2, 0, Math.PI * 2); ctx.fill();
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate((t / 120) % (Math.PI * 2));
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = Math.max(1.2, r * 0.28);
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-r, 0); ctx.lineTo(r, 0); ctx.moveTo(0, -r); ctx.lineTo(0, r); ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = Math.floor(t / 250) % 2 === 0 ? '#ff2b3a' : '#2f6bff';
+  ctx.beginPath(); ctx.arc(x, y, Math.max(1.4, r * 0.38), 0, Math.PI * 2); ctx.fill();
+}
+
 function drawPlayerArrow(ctx, tipY, halfWidth, tailY) {
   ctx.beginPath();
   ctx.moveTo(0, tipY);
@@ -1515,6 +1533,9 @@ class CityMapSystem {
     ctx.textBaseline = 'alphabetic';
   }
 
+  // the police helicopter over the player, or null (main.js, each frame): its mark on both maps
+  setPoliceHeli(at) { this.policeHeli = at || null; }
+
   // the cruiser chasing the player, or null (main.js, each frame): its dot on both maps, and the radar's edge flashing
   setPursuer(car) {
     this.pursuer = car || null;
@@ -1711,6 +1732,12 @@ class CityMapSystem {
       const k = Math.max(Math.abs(cx) / (w * 0.44), Math.abs(cy) / (h * 0.44), 1);
       drawPolice(ctx, cx / k, cy / k, 3.6);
     }
+    // and the police helicopter, the same way
+    if (this.policeHeli) {
+      const cx = toX(this.policeHeli.x), cy = toY(this.policeHeli.z);
+      const k = Math.max(Math.abs(cx) / (w * 0.44), Math.abs(cy) / (h * 0.44), 1);
+      drawPoliceHeli(ctx, cx / k, cy / k, 4.2);
+    }
 
 
     // Camera FOV Cone & Player Arrow at center (0, 0)
@@ -1832,6 +1859,7 @@ class CityMapSystem {
       if (Math.abs(sx) < v.w * 0.5 && Math.abs(sy) < v.h * 0.5) (v.s < DOTS_UNDER ? drawDot(ctx, sx, sy, '#ff8a1f', 2.2) : drawWorkSign(ctx, sx, sy, 7 * iconScale(v.s)));
     }
     if (this.pursuer) drawPolice(ctx, toX(this.pursuer.x), toY(this.pursuer.z), 5);
+    if (this.policeHeli) drawPoliceHeli(ctx, toX(this.policeHeli.x), toY(this.policeHeli.z), 6);
 
 
     // Live Player Blip & Heading Arrow, with a slow pulse to find it at a glance

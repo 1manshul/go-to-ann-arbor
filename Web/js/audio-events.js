@@ -655,7 +655,126 @@ function whup(ctx, seed, flick) {
   }, 0.6, ANIMAL_RATE);
 }
 
+// Steel dragged along the road (wire-sparks.js scrape): a car on its side or roof, rubbed along a guardrail, bottoming
+// out. Mostly grit: a coarse, crunching rasp of broadband noise in uneven bursts as the metal catches and tears free,
+// over a low rumble of the body dragged, with only a faint, damped ring of the panel above it (not a squeal); flat
+// enough to be laid end to end while the slide goes on
+function scrapeScreech(ctx, seed) {
+  const random = randomSource(seed);
+  const rate = ctx.sampleRate;
+  const modes = [720, 1260, 2150].map((f, i) => ({ f: f * (0.9 + random() * 0.2), r: Math.exp(-1 / (rate * (0.0015 + random() * 0.0015))),
+    g: [1, 0.7, 0.45][i], y1: 0, y2: 0, wob: 3 + random() * 6, ph: random() * TAU }));
+  const lp = (hz) => 1 - Math.exp(-TAU * hz / rate);
+  const k90 = lp(90), k500 = lp(500), k3500 = lp(3500), k6000 = lp(6000);
+  let r = 0, a = 0, b = 0, c = 0, crunch = 0, next = 0, drag = 0.6, dragNext = 0;
+  // (each crunch dies in about 6 ms whatever the sample rate)
+  const crunchFade = Math.exp(-1 / (rate * 0.0065));
+  return makeBuffer(ctx, 0.5, (t) => {
+    const noise = random() * 2 - 1;
+    r += (noise - r) * k90; a += (noise - a) * k500; b += (noise - b) * k3500; c += (noise - c) * k6000;
+    // the catch and tear: hard little crunches a few to a few tens of milliseconds apart, uneven in strength
+    if (t >= next) { crunch = 0.3 + random() * 0.7; next = t + 0.004 + random() * random() * 0.03; }
+    crunch *= crunchFade;
+    // how hard it bears on the road, wandering
+    if (t >= dragNext) { drag = 0.45 + random() * 0.55; dragNext = t + 0.03 + random() * 0.06; }
+    let ring = 0;
+    for (const m of modes) {
+      const f = m.f * (1 + 0.03 * Math.sin(TAU * m.wob * t + m.ph));
+      const k = 2 * m.r * Math.cos(TAU * f / rate);
+      const y = noise * crunch * 0.05 + k * m.y1 - m.r * m.r * m.y2;
+      m.y2 = m.y1; m.y1 = y;
+      ring += y * m.g;
+    }
+    const grit = (b - a) * (0.35 + crunch * 0.9) * drag + (c - b) * crunch * 0.35;
+    const rumble = r * 2.2 * drag;
+    const env = Math.min(1, t / 0.02) * Math.min(1, (0.5 - t) / 0.12);
+    return (grit + rumble + Math.tanh(ring * 1.2) * 0.18) * env;
+  }, 0.55);
+}
+
+// A power line's arc where it tears or touches down (wire-sparks.js): a hard crack, then a short sizzling buzz of the
+// mains' hum and its overtones, dying away
+function arcPop(ctx, seed) {
+  const random = randomSource(seed);
+  const rate = ctx.sampleRate, hi = 1 - Math.exp(-TAU * 2500 / rate);
+  let h = 0, phase = 0;
+  const dur = 0.42 + random() * 0.18, second = 0.06 + random() * 0.08;
+  // (the arc's flutter, one rate for the whole pop, and its drop-outs a few milliseconds long, not single samples)
+  const flutter = 17 + random() * 3;
+  let gap = 1, gapNext = 0;
+  return makeBuffer(ctx, dur, (t) => {
+    const noise = random() * 2 - 1;
+    h += (noise - h) * hi;
+    const crack = Math.exp(-t / 0.004) * 3 + (t > second ? Math.exp(-(t - second) / 0.003) * 1.6 : 0);
+    phase += TAU * 120 / rate;
+    // a buzz rich in odd overtones, its level flickering as the arc wanders
+    const buzz = Math.sign(Math.sin(phase)) * 0.5 + Math.sin(phase * 3) * 0.3 + Math.sin(phase * 5) * 0.2;
+    if (t >= gapNext) { gap = random() < 0.1 ? 0 : 1; gapNext = t + 0.004; }
+    const flicker = 0.55 + 0.45 * Math.sin(TAU * flutter * t) * gap;
+    const sizzle = Math.exp(-t / (dur * 0.35)) * Math.min(1, t / 0.008);
+    return noise * crack + ((noise - h) * 0.9 + buzz * 0.35) * sizzle * flicker;
+  }, 0.7);
+}
+
+// Vapour hissing from a gas pump sheared off its island (gas-stations.js): a rush of high noise, fluttering a little,
+// fading over a second and a half
+function ventHiss(ctx, seed) {
+  const random = randomSource(seed);
+  const rate = ctx.sampleRate, lo = 1 - Math.exp(-TAU * 1800 / rate), top = 1 - Math.exp(-TAU * 9000 / rate);
+  let a = 0, b = 0;
+  return makeBuffer(ctx, 1.6, (t) => {
+    const noise = random() * 2 - 1;
+    a += (noise - a) * lo; b += (noise - b) * top;
+    const env = Math.min(1, t / 0.03) * Math.exp(-t / 0.75) * (0.85 + 0.15 * Math.sin(TAU * 23 * t));
+    return (b - a) * env;
+  }, 0.5);
+}
+
+// A fence panel going over (drafted-yards.js, pools.js): wood splitting, a run of dry cracks each ringing the board a
+// moment, or for chain link, the same snaps duller under a rattle of the mesh
+function fenceCrack(ctx, seed) {
+  const random = randomSource(seed);
+  const rate = ctx.sampleRate;
+  const cracks = Array.from({ length: 7 }, () => ({ t: random() ** 1.6 * 0.28, f: 380 + random() * 900, d: 0.006 + random() * 0.018, g: 0.4 + random() * 0.6 }));
+  const lo = 1 - Math.exp(-TAU * 600 / rate);
+  let a = 0;
+  return makeBuffer(ctx, 0.55, (t) => {
+    const noise = random() * 2 - 1;
+    a += (noise - a) * lo;
+    let out = 0;
+    for (const c of cracks) {
+      const u = t - c.t;
+      if (u < 0 || u > c.d * 8) continue;
+      const e = Math.exp(-u / c.d) * c.g;
+      out += ((noise - a) * 0.8 + Math.sin(TAU * c.f * u) * 0.5) * e;
+    }
+    return out + a * Math.exp(-t / 0.08) * 0.6;
+  }, 0.6);
+}
+
 // A buffer (or set) made the first time it's asked for, then kept: a rarely heard sound costs nothing at start-up
+// A pop from the exhaust on the overrun: unburnt fuel lighting in the pipe. A sharp crack of pressure, the pipe's short
+// low ring under it, and (`rowdy`) a spatter of crackle after; a crisp one is tighter, higher and dry
+function exhaustPop(ctx, seed, rowdy) {
+  const random = randomSource(seed);
+  const ring = (rowdy ? 70 : 125) * (0.9 + random() * 0.2);
+  const ringDecay = rowdy ? 32 : 55;
+  const sparks = Array.from({ length: rowdy ? 7 + Math.floor(random() * 6) : 2 + Math.floor(random() * 2) }, () => ({
+    time: 0.008 + random() * (rowdy ? 0.09 : 0.035), decay: 900 + random() * 1600, level: 0.15 + random() * 0.35
+  }));
+  const lo = 1 - Math.exp(-TAU * 500 / ctx.sampleRate), hi = 1 - Math.exp(-TAU * 5000 / ctx.sampleRate);
+  let a = 0, b = 0;
+  return makeBuffer(ctx, rowdy ? 0.16 : 0.08, (t) => {
+    const noise = random() * 2 - 1;
+    a += (noise - a) * lo; b += (noise - b) * hi;
+    const crack = (1 - Math.exp(-t * 9000)) * Math.exp(-t * (rowdy ? 260 : 380));
+    const body = Math.sin(TAU * ring * t) * Math.exp(-t * ringDecay) * (1 - Math.exp(-t * 3000));
+    let spatter = 0;
+    for (const spark of sparks) if (t > spark.time) spatter += Math.exp(-(t - spark.time) * spark.decay) * spark.level;
+    return crack * (b * 0.9 + a * 0.6) + body * (rowdy ? 0.75 : 0.45) + (b - a) * spatter;
+  }, 0.7);
+}
+
 function lazy(target, key, build) {
   Object.defineProperty(target, key, {
     configurable: true, enumerable: true,
@@ -697,7 +816,13 @@ export function createEventResources(ctx, resources) {
   lazy(out, 'backup', () => backupBeep(ctx));
   lazy(out, 'whup', () => [whup(ctx, 2301, false), whup(ctx, 2302, false), whup(ctx, 2303, false)]);
   lazy(out, 'flick', () => [whup(ctx, 2311, true), whup(ctx, 2312, true)]);
+  lazy(out, 'pops', () => ({ rowdy: [3101, 3102, 3103].map((i) => exhaustPop(ctx, i, true)),
+    crisp: [3111, 3112, 3113].map((i) => exhaustPop(ctx, i, false)) }));
   lazy(out, 'creak', () => [creak(ctx, 2201, true), creak(ctx, 2202, false), creak(ctx, 2203, true)]);
+  lazy(out, 'scrape', () => [scrapeScreech(ctx, 2401), scrapeScreech(ctx, 2402), scrapeScreech(ctx, 2403)]);
+  lazy(out, 'arc', () => [arcPop(ctx, 2501), arcPop(ctx, 2502), arcPop(ctx, 2503)]);
+  lazy(out, 'vent', () => ventHiss(ctx, 2601));
+  lazy(out, 'fence', () => [fenceCrack(ctx, 2701), fenceCrack(ctx, 2702)]);
   const animals = {
     chatter: () => [chatter(ctx, 1301), chatter(ctx, 1302)],
     quack: () => [quack(ctx, 1401), quack(ctx, 1402)],
@@ -724,9 +849,9 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
   const random = randomSource(options.seed);
   const start = Math.max(ctx.currentTime, finite(options.when, ctx.currentTime));
   const intensity = clamp(finite(options.intensity, 1));
-  const levels = { footstep: 0.22, talk: 0.065, shout: 0.2, horn: 0.23, trainhorn: 0.5, signal: 0.13, crash: 0.35, splash: 0.5, paddle: 0.42, plunge: 0.9, door: 0.45, buschime: 0.22, thud: 0.5,
+  const levels = { pop: 0.5, footstep: 0.22, talk: 0.065, shout: 0.2, horn: 0.23, trainhorn: 0.5, signal: 0.13, crash: 0.35, splash: 0.5, paddle: 0.42, plunge: 0.9, door: 0.45, buschime: 0.22, thud: 0.5,
     chatter: 0.22, quack: 0.3, honk: 0.4, hiss: 0.22, wingbeat: 0.3, hawk: 0.32, clang: 0.55, creak: 0.3, whup: 0.6, flick: 0.42, backup: 0.5, snort: 0.4,
-    coo: 0.22, caw: 0.36, chirp: 0.16 };
+    coo: 0.22, caw: 0.36, chirp: 0.16, scrape: 0.42, arc: 0.6, vent: 0.38, fence: 0.5 };
   if (!Object.hasOwn(levels, kind) || intensity === 0) return { endTime: start, dispose() {} };
   const gain = ctx.createGain();
   gain.gain.value = intensity * levels[kind];
@@ -776,7 +901,11 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
     return end;
   };
 
-  if (kind === 'footstep') {
+  if (kind === 'pop') {
+    // a pop from the exhaust (audio-system.js ownCar): `rowdy` the big, loose crackle, else a crisp one
+    const set = options.rowdy ? resources.pops.rowdy : resources.pops.crisp;
+    play(set[Math.floor(random() * set.length)], start, 0.9 + random() * 0.2, 0.7 + 0.3 * intensity);
+  } else if (kind === 'footstep') {
     const speed = clamp(Math.abs(finite(options.speed)) / 8);
     play(resources.footsteps[Math.floor(random() * resources.footsteps.length)], start, 0.9 + random() * 0.17 + speed * 0.13);
   } else if (kind === 'talk') {
@@ -846,6 +975,19 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
   } else if (kind === 'clang') {
     // harder hits ring a little lower and longer
     play(resources.clang[Math.floor(random() * 2)], start, 1.06 - intensity * 0.12 + random() * 0.05);
+  } else if (kind === 'scrape') {
+    // the harder the slide, the louder and a little higher
+    const set = resources.scrape;
+    play(set[Math.floor(random() * set.length)], start, 0.85 + intensity * 0.25 + (random() - 0.5) * 0.08, 0.55 + 0.45 * intensity);
+  } else if (kind === 'arc') {
+    const set = resources.arc;
+    play(set[Math.floor(random() * set.length)], start, 0.92 + random() * 0.16);
+  } else if (kind === 'vent') {
+    play(resources.vent, start, 0.95 + random() * 0.1);
+  } else if (kind === 'fence') {
+    // chain link (low intensity) snaps duller and lower
+    const set = resources.fence;
+    play(set[Math.floor(random() * set.length)], start, (intensity < 0.5 ? 0.7 : 1) * (0.92 + random() * 0.16));
   } else if (kind === 'backup') {
     play(resources.backup, start, 1);
   } else if (kind === 'whup' || kind === 'flick') {

@@ -204,8 +204,26 @@ function buildUtilityPoles(group) {
   log(`[utility poles] ${poles.length} poles, ${spans.length} spans of wire in ${cells.size} cells`);
   // solid: a car under about 30 mph stops dead against one, the bike throws its rider; faster, it goes over, wires and
   // all (main.js obstacleBox, knockdowns.js)
+  // (`lines()`: the spans the power goes off along when it's down: its own and those of the next pole or two along
+  // the run, within 90 m, as [ax, az, bx, bz, ...] for the streetlights there to go dark: street-details.js blackout)
+  const linesOf = (p) => () => {
+    const out = [], seen = new Set([p]), had = new Set(), hops = 2 + (hash(p[0] * 0.37, p[2] * 0.91) < 0.5 ? 1 : 0);
+    let front = [p];
+    for (let h = 0; h < hops && front.length; h++) {
+      const next = [];
+      for (const a of front) for (const sp of a.spans || []) {
+        const b = sp.p === a ? sp.q : sp.p;
+        if (Math.hypot(b[0] - p[0], b[2] - p[2]) > 90) continue;
+        // (each span once, though it's met from the poles at both its ends)
+        if (!had.has(sp)) { had.add(sp); out.push(sp.p[0], sp.p[2], sp.q[0], sp.q[2]); }
+        if (!seen.has(b)) { seen.add(b); next.push(b); }
+      }
+      front = next;
+    }
+    return out;
+  };
   const obstacles = poles.map((p, i) => ({ x: p[0], z: p[2], r: 0.17, kind: 'utility', height: POLE_H,
-    parts: [polesMesh, i, ...p.top], posed: fell(p) }));
+    parts: [polesMesh, i, ...p.top], posed: fell(p), lines: linesOf(p) }));
   return { poles: poles.length, spans: spans.length, obstacles };
 }
 

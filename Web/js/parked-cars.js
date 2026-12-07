@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { log } from '../lamp-game.js';
 import { curbCuts } from './yards.js';
 import { PARKING_LOTS } from './city-config.js';
 import { GEO } from './city-geodata.js';
@@ -10,7 +11,8 @@ import { vehicleContact, resolveVehicleContact } from './vehicle-physics.js';
 import { TIER } from './device-tier.js';
 import { decoOf, createCarDecor } from './holidays.js';
 import { rackOf, bikeHexOf, createCarBikes } from './car-bikes.js';
-import { createTumble, kickTumble, pushTumble, stepTumble, poseOf, tumbleMatrix } from './car-tumble.js';
+import { cargoOf, cargoHexOf, createCarCargo } from './car-cargo.js';
+import { OTHER_TUMBLE_DV, createTumble, kickTumble, pushTumble, stepTumble, poseOf, tumbleMatrix } from './car-tumble.js';
 
 // Parked cars: about two in five stalls of a small surface parking lot and one in four of a big one (in the stalls parking-stripes.js paints: rows
 // off the lot's longest edge, back to back every 18 m), and the curb lanes of the main streets downtown, around campus
@@ -273,7 +275,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     const deck = s.deck || (s.y || 0) > 2;
     const [pitch, roll] = deck ? [0, 0] : groundTilt(s.x, s.z, s.yaw);
     // `home`: the spot it was parked in, which stays its own after a crash shoves it (taking it empties that spot)
-    const car = { x: s.x, z: s.z, home: deck ? [s.x, s.z, s.y || 0] : [s.x, s.z], yaw: s.yaw, y: s.y || 0, street: s.street, kind, hex, deco: s.deco || 0, rack: s.rack || 0, bikeHex: s.bikeHex ?? 0x1f5fa8, bike: s.bike !== false, paint: [col.r, col.g, col.b], style, g, pitch, roll, deck, charge: s.charge };
+    const car = { x: s.x, z: s.z, home: deck ? [s.x, s.z, s.y || 0] : [s.x, s.z], yaw: s.yaw, y: s.y || 0, street: s.street, kind, hex, deco: s.deco || 0, rack: s.rack || 0, bikeHex: s.bikeHex ?? 0x1f5fa8, bike: s.bike !== false, cargo: s.cargo || 0, cargoHex: s.cargoHex ?? 0xd9342b, cargoOn: s.cargoOn !== false, paint: [col.r, col.g, col.b], style, g, pitch, roll, deck, charge: s.charge, driveway: s.driveway };
     const spec = specOf(kind);
     const hz = (spec.zFront - spec.zRear) / 2, hx = spec.moto ? spec.halfWidth : 0.95, mid = (spec.zFront + spec.zRear) / 2;
     const cs = Math.cos(s.yaw), sn = Math.sin(s.yaw);
@@ -291,13 +293,23 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     const sn = Math.sin(s.yaw), cs = Math.cos(s.yaw);
     try { return [0, 2.4, -2.4, 3.2, -3.2].some((d) => blocked(s.x + sn * d, s.z + cs * d)); } catch { return false; }
   };
+  // Lamp: a car in a lot or at the curb with a building over it (a lot's outline in the map that runs under the garages
+  // or carports beside it): its middle and a little toward each end, not past them, as a lot's stalls run up to walls
+  const underRoof = (s) => {
+    if (s.deck || (s.y || 0) > 0.5) return false;
+    const sn = Math.sin(s.yaw || 0), cs = Math.cos(s.yaw || 0);
+    try { return [0, 1.6, -1.6].some((d) => blocked(s.x + sn * d, s.z + cs * d)); } catch { return false; }
+  };
   const carOf = (s) => {
     const kind = kindAt(s);
     const look = annArborCar(kind, Math.floor(hash(s.x + lift(s), s.z, 5) * 1000));
     // (a Christmas tree or antlers in their weeks: holidays.js)
     // (and now and then a bike on a roof rack or a hitch rack: car-bikes.js)
     return record({ ...s, deco: decoOf(kind, hash(s.x + lift(s), s.z, 12), true), rack: s.deck ? 0 : rackOf(kind, hash(s.x + lift(s), s.z, 13), true),
-      bikeHex: bikeHexOf(hash(s.x, s.z, 14)) }, kind, look.hex, look.style);
+      bikeHex: bikeHexOf(hash(s.x, s.z, 14)),
+      // (or a kayak or a canoe on its roof, or lumber, a ladder or boxes on a pickup's bed: car-cargo.js)
+      // (none on a pickup with a trailer hitched behind its tailgate: trailers.js)
+      cargo: s.deck || s.rig ? 0 : cargoOf(kind, hash(s.x + lift(s), s.z, 15)), cargoHex: cargoHexOf(hash(s.x, s.z, 16)) }, kind, look.hex, look.style);
   };
   // streamed: the spots by cell, and the most cars of each kind there are ever within reach, for the meshes' room
   const cellKey = (x, z) => Math.floor(x / CELL) * 100000 + Math.floor(z / CELL);
@@ -377,6 +389,11 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   const wheelL = wheelMesh(-1), wheelR = wheelMesh(1);
   const decor = createCarDecor(group, 120), DECOR_FAR = 200;
   const carBikes = createCarBikes(group, 60);
+  const carCargo = createCarCargo(group, 40);
+  let onCargo = null;
+  // the colliders round a point (controllers.js nearColliders), for the cars beside one rolling: else every car's looked at
+  let near = null;
+  const beside = [];
   // the driveways' wall chargers, each with its green light, and the cables run from them to the cars plugged in
   // (a cable 8 lengths of cord hanging between them, drawn while the car is where it was parked)
   const CHARGE_FAR = 160, CORD = 8, CHARGERS = 80;
@@ -457,7 +474,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       const cars = [];
       for (const s of list) {
         if (goneAt.has(spotKey(s.x, s.z)) || goneAt.has(spotKey(s.x, s.z, s.y || 0))) continue;
-        if (s.driveway && blocked && inHouse(s)) continue;
+        if (blocked && (s.driveway ? inHouse(s) : underRoof(s))) continue;
         cars.push(carOf(s));
       }
       builtCells.set(k, cars);
@@ -490,7 +507,27 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
 
   // `camera2`: the second player's in split screen, whose half shows the cars near them too
   let lastX = Infinity, lastZ = Infinity, last2X = Infinity, last2Z = Infinity;
+  // Lamp: made all at once (not streamed), the cars are made before the buildings are solid to ask: the first time
+  // they can be asked, the ones standing in a house's garage or under a building (a lot's outline running under the
+  // garages beside it) are taken away, as the streamed cells leave them out when they're made
+  let roofsCleared = streamed || !blocked;
+  function clearRoofs() {
+    try { blocked(0, 0); } catch { return; }
+    roofsCleared = true;
+    let n = 0;
+    for (const set of sets) for (const c of set.cars) {
+      if (c.gone || set.left.includes(c)) continue;
+      const s = { x: c.home[0], z: c.home[1], y: c.home[2] ?? c.y, yaw: c.yaw, deck: c.deck };
+      if (!(c.driveway ? inHouse(s) : underRoof(s))) continue;
+      c.gone = true;
+      c.collider.maxY = -Infinity;
+      n++;
+    }
+    if (n) log(`[parked] ${n} cars that stood in a building taken away`);
+  }
+
   function update(camera, camera2 = null) {
+    if (!roofsCleared) clearRoofs();
     const px = camera.position.x, pz = camera.position.z;
     const qx = camera2 ? camera2.position.x : Infinity, qz = camera2 ? camera2.position.z : Infinity;
     const moved2 = camera2 ? !(Math.hypot(qx - last2X, qz - last2Z) < 12) : last2X !== Infinity;
@@ -502,6 +539,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     wheelL.count = 0; wheelR.count = 0;
     decor.begin();
     carBikes.begin();
+    carCargo.begin();
     boxes.count = lamps.count = cords.count = 0;
     for (const set of sets) {
       set.near.count = 0; set.far.count = 0;
@@ -516,6 +554,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
         put(d2 < near2 ? set.near : set.far, 0, set, k);
         if (c.deco && d2 < DECOR_FAR * DECOR_FAR) decor.add(c.kind, c.deco, c.mat);
         if (c.rack && d2 < near2) carBikes.add(c.kind, c.rack, c.bikeHex, c.mat, c.bike);
+        if (c.cargo && !c.rack && !c.deco && d2 < near2) carCargo.add(c.kind, c.cargo, c.cargoHex, c.mat, c.cargoOn);
         if (d2 < near2 && c.wheelMats && wheelL.count + 2 <= wheelL.instanceMatrix.count) {
           const w = c.wheelMats;
           c.wn = wheelL.count;
@@ -536,6 +575,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     }
     decor.end();
     carBikes.end();
+    carCargo.end();
     for (const m of [boxes, lamps, cords]) { m.visible = m.count > 0; if (m.count) m.instanceMatrix.needsUpdate = true; }
     wheelL.visible = wheelR.visible = wheelL.count > 0;
     if (wheelL.count) {
@@ -617,6 +657,14 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     lastX = Infinity;
     return c.mat.clone();
   }
+  // Its cargo thrown off (car-cargo.js), going (vx, vy, vz): handed to `onCargo` as it was drawn; answers whether it was
+  function spill(c, vx, vy, vz) {
+    if (!c.cargo || !c.cargoOn || c.rack || c.deco || c.gone) return false;
+    c.cargoOn = false;
+    lastX = Infinity;
+    onCargo?.(c.kind, c.cargo, c.cargoHex, c.mat.clone(), vx, vy, vz);
+    return true;
+  }
   // Hit hard (a change of speed `dv` along (nx, nz) at (hx, hz)), a car rides it out as a rigid body (car-tumble.js):
   // its tail or nose lifted, up on two wheels or over, then still where it comes to rest. Answers whether it does.
   // (`atY`: the height of the bumper that hit it)
@@ -627,6 +675,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     else c.tumble = createTumble(c.kind, { x: c.x, y: c.g + c.y, z: c.z, yaw: c.yaw, pitch: c.pitch, roll: c.roll, vx: c.vx, vz: c.vz, w: c.w });
     c.tumble.shoved = true;
     c.neutral = false;
+    spill(c, c.vx + nx * dv * 0.7, 1.5 + dv * 0.12, c.vz + nz * dv * 0.7);
     kickTumble(c.tumble, nx, nz, dv, hx, hz, atY);
     rolling.add(c);
     return true;
@@ -638,9 +687,18 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     const state = stepTumble(T, dt, groundHeight, null, false);
     const pose = poseOf(T, tumblePose);
     place(c, pose.x - c.x, pose.z - c.z, pose.yaw - c.yaw);
-    // kept out of the buildings, walls and posts round it, the speed into them gone
-    if (solid) { const bx = c.x, bz = c.z; solid(c); place(c, 0, 0, 0); pushTumble(T, c.x - bx, c.z - bz); }
     c.vx = T.v.x; c.vz = T.v.z; c.w = T.w.y;
+    // kept out of the buildings, walls and posts round it, the speed into them gone (and what it knocks over as it
+    // goes, slowing it: controllers.js settleParked)
+    if (solid) {
+      const bx = c.x, bz = c.z, vx = c.vx, vz = c.vz;
+      solid(c); place(c, 0, 0, 0);
+      if (c.vx !== vx || c.vz !== vz) { T.v.x = c.vx; T.v.z = c.vz; }
+      pushTumble(T, c.x - bx, c.z - bz);
+    }
+    // and the parked cars it comes down on or slides into, shoved and spun, or set tumbling themselves
+    bump(c);
+    c.vx = T.v.x; c.vz = T.v.z;
     if (state === 'resting') rolling.delete(c); // (still where it lies, drawn as it lies)
     else if (state !== 'moving') { c.tumble = null; c.dirty = true; }
   }
@@ -654,6 +712,42 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       c.wheelMats[i++].compose(wpos, quat, wscale.set(sc, sc, sc));
     }
   };
+  // The parked cars `c` (rolling, or tumbling: its body in `c.tumble`) runs into: the two pushed apart and the impulse
+  // between them shared, the other set going; one tumbling goes on as its body says, the other taking all the push,
+  // and one hit hard enough rides it out as a rigid body too (tumble)
+  function bump(c) {
+    const T = c.tumble;
+    readBody(c, bodyA);
+    const reach = c.halfL * 2 + 1;
+    beside.length = 0;
+    if (near) { for (const col of near(c.x, c.z, reach)) if (col.parked) beside.push(col.parked); }
+    else for (const set of sets) for (const o of set.cars) beside.push(o);
+    for (const o of beside) {
+      if (o === c || o.gone || Math.abs(o.x - c.x) > reach || Math.abs(o.z - c.z) > reach) continue;
+      // (one a tumbling car is over or under, not beside: a car flying over the row; or one on another floor of a
+      // parking structure)
+      if (Math.abs((T ? T.p.y - T.body.h : c.g + c.y) - (o.g + o.y)) > 1.2) continue;
+      readBody(o, bodyB);
+      if (!vehicleContact(bodyA, bodyB, hit)) continue;
+      const share = T ? 0 : o.mass / (c.mass + o.mass);
+      if (share) place(c, hit.nx * hit.depth * share, hit.nz * hit.depth * share, 0);
+      place(o, -hit.nx * hit.depth * (1 - share), -hit.nz * hit.depth * (1 - share), 0);
+      readBody(c, bodyA);
+      readBody(o, bodyB);
+      const bvx = o.vx, bvz = o.vz;
+      if (resolveVehicleContact(bodyA, bodyB, hit) > 0) {
+        c.vx = bodyA.vx; c.vz = bodyA.vz; c.w = bodyA.angularVel;
+        if (T) { T.v.x = bodyA.vx; T.v.z = bodyA.vz; }
+        o.vx = bodyB.vx; o.vz = bodyB.vz; o.w = bodyB.angularVel;
+        rolling.add(o);
+        // (the change in its velocity, not only its speed: a car moving already, knocked sideways)
+        const dv = Math.hypot(o.vx - bvx, o.vz - bvz);
+        // (a wreck lying still is knocked on from as it lies)
+        if (dv > OTHER_TUMBLE_DV && (!o.tumble || o.tumble.rested)) tumble(o, -hit.nx, -hit.nz, dv, hit.x, hit.z);
+      }
+      moved.push(o.collider);
+    }
+  }
   function step(dt, solid) {
     moved.length = 0;
     if (!rolling.size) return moved;
@@ -679,26 +773,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
         place(c, c.vx * dt, c.vz * dt, c.w * dt);
       }
       // the parked cars beside it
-      readBody(c, bodyA);
-      const reach = c.halfL * 2 + 1;
-      for (const set of sets) {
-        for (const o of set.cars) {
-          if (o === c || o.gone || Math.abs(o.x - c.x) > reach || Math.abs(o.z - c.z) > reach) continue;
-          readBody(o, bodyB);
-          if (!vehicleContact(bodyA, bodyB, hit)) continue;
-          const share = o.mass / (c.mass + o.mass);
-          place(c, hit.nx * hit.depth * share, hit.nz * hit.depth * share, 0);
-          place(o, -hit.nx * hit.depth * (1 - share), -hit.nz * hit.depth * (1 - share), 0);
-          readBody(c, bodyA);
-          readBody(o, bodyB);
-          if (resolveVehicleContact(bodyA, bodyB, hit) > 0) {
-            c.vx = bodyA.vx; c.vz = bodyA.vz; c.w = bodyA.angularVel;
-            o.vx = bodyB.vx; o.vz = bodyB.vz; o.w = bodyB.angularVel;
-            rolling.add(o);
-          }
-          moved.push(o.collider);
-        }
-      }
+      bump(c);
       if (solid) { solid(c); place(c, 0, 0, 0); }
       moved.push(c.collider);
       if (Math.abs(c.vx) < 0.03 && Math.abs(c.vz) < 0.03 && Math.abs(c.w) < 0.03 && Math.abs(downhill) <= 0.12 && !(c.pushed > 0)) {
@@ -726,7 +801,8 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       col.minY = c.g + c.y; col.maxY = c.g + c.y + 1.6;
       if (!c.set) continue;
       matrixOf(c, c.mat);
-      if (c.deco || c.charge) lastX = Infinity; // its tree or antlers drawn again with it, or its cable let go
+      // its tree or antlers, bike or cargo drawn again with it, or its cable let go
+      if (c.deco || c.charge || c.rack || (c.cargo && c.cargoOn)) lastX = Infinity;
       if (c.tumble) { tumbleMatrix(c.tumble, c.mat); c.dirty = true; }
       if (c.wheelMats) (c.tumble ? tumbleWheels(c) : wheelsOf(c, c.wheelMats));
       if (c.slot) {
@@ -769,9 +845,11 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       }
     }
     lastX = Infinity;
-    history.push({ take: car ? [...car.home] : null, drop: drop ? { kind: drop.kind, hex: drop.hex, style: drop.style ?? 0, deco: drop.deco || 0, ...(drop.rack ? { rack: drop.rack, bikeHex: drop.bikeHex, bike: drop.bike !== false } : {}), x: drop.x, z: drop.z, yaw: drop.yaw, y: drop.y || 0 } : null });
+    history.push({ take: car ? [...car.home] : null, drop: drop ? { kind: drop.kind, hex: drop.hex, style: drop.style ?? 0, deco: drop.deco || 0, ...(drop.rack ? { rack: drop.rack, bikeHex: drop.bikeHex, bike: drop.bike !== false } : {}), ...(drop.cargo ? { cargo: drop.cargo, cargoHex: drop.cargoHex, cargoOn: drop.cargoOn !== false } : {}), x: drop.x, z: drop.z, yaw: drop.yaw, y: drop.y || 0 } : null });
     if (history.length > 40) history.shift();
-    return { look: car ? { kind: car.kind, hex: car.hex, style: car.style, deco: car.deco || 0, ...(car.rack ? { rack: car.rack, bikeHex: car.bikeHex, bike: car.bike } : {}) } : null, collider: left?.collider ?? null };
+    // (what's on its roof or bed goes with it, as drawn: car-cargo.js)
+    const cargo = car && car.cargo && car.cargoOn && !car.rack && !car.deco ? { cargo: car.cargo, cargoHex: car.cargoHex } : {};
+    return { look: car ? { kind: car.kind, hex: car.hex, style: car.style, deco: car.deco || 0, ...(car.rack ? { rack: car.rack, bikeHex: car.bikeHex, bike: car.bike } : {}), ...cargo } : null, collider: left?.collider ?? null };
   }
 
   // The cars taken and left in an earlier play, again
@@ -830,7 +908,10 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
         for (const c of set.left) removed.push(c.collider);
         if (set.left.length) set.cars = set.cars.filter((c) => !set.left.includes(c));
         set.left.length = 0;
-        for (const c of set.cars) if (c.gone) { c.gone = false; c.collider.maxY = c.g + c.y + 1.6; }
+        for (const c of set.cars) {
+          if (c.gone) { c.gone = false; c.collider.maxY = c.g + c.y + 1.6; }
+          if (c.cargo) c.cargoOn = true; // (what was thrown off is gone from the ground: main.js looseCargo.reset)
+        }
       }
       if (removed.length) {
         const out = new Set(removed);
@@ -841,11 +922,14 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       }
     }
     lastX = Infinity; // drawn again on the next update
+    // (the cars standing in buildings, all back above, taken away again)
+    roofsCleared = streamed || !blocked;
+    if (!roofsCleared) clearRoofs();
   }
 
   console.info(`[parked] ${spots.length} parked cars, ${spots.filter((s) => s.street).length} on the streets`);
-  return { group, colliders, update, step, wake, tumble, dropDeco, dropBike, unsave, forget, count: spots.length, nearest, take, replay, reset, loose, history,
-    set onColliders(fn) { onColliders = fn; } };
+  return { group, colliders, update, step, wake, tumble, spill, dropDeco, dropBike, unsave, forget, count: spots.length, nearest, take, replay, reset, loose, history,
+    set onColliders(fn) { onColliders = fn; }, set onCargo(fn) { onCargo = fn; }, set near(fn) { near = fn; } };
 }
 
 // The curb stalls that hold a parked car, and the curb-cut test, for the curb carts to keep out of (curb-carts.js)

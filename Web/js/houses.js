@@ -1050,6 +1050,8 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       : matKind === M_BRICK ? pick(modern ? MODERN_BRICKS : BRICKS, id(3)) : matKind === M_STONE ? pick(STONES, id(3))
       : matKind === M_STUCCO ? pick(STUCCO, id(3)) : matKind === M_SHAKE ? pick(SHAKES, id(3))
       : pick(historic && id(12) < 0.5 ? HERITAGE : modern ? MODERN_SIDING : SIDING_PICK, id(3));
+    // (Lamp: and its collider says what its walls are, for what a car driven into them knocks off: wall-debris.js)
+    if (r.collider) r.collider.wall = { look: ['siding', 'brick', 'stone', 'stucco', 'shake'][matKind] || 'siding', hex: sidingHex };
     // trim: white on most; dark on some light houses, contrasting colors on historic ones
     const tr = id(9);
     const light = luma(sidingHex) > 0.7;

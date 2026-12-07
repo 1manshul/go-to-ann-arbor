@@ -386,8 +386,14 @@ let _heliLoftedMat = null;
  *   Deep Midnight Navy belly/tailboom, and a sweeping Metallic Gold & Crimson accent stripe).
  * - Renders slatted turbine air intakes on the engine cowling and high-visibility yellow tips on rotor blades.
  */
-function createLoftedHelicopterMaterial() {
-  if (_heliLoftedMat) return _heliLoftedMat;
+// (`livery` 'police': the police helicopter's (police-heli.js), a dark navy body over a white belly and stripe, in
+// place of Survival Flight's blue and maize)
+const _heliLiveries = {};
+function createLoftedHelicopterMaterial(livery = null) {
+  if (livery) return (_heliLiveries[livery] ??= buildLoftedHelicopterMaterial(livery));
+  return (_heliLoftedMat ??= buildLoftedHelicopterMaterial(null));
+}
+function buildLoftedHelicopterMaterial(livery) {
 
   const mat = new THREE.MeshStandardNodeMaterial();
 
@@ -472,8 +478,8 @@ function createLoftedHelicopterMaterial() {
       .mul(smoothstep(1.75, 1.65, p.y));
 
     const whitePaint = color(0xf4f7fb);
-    const navyPaint = color(0x1c3a86); // royal blue
-    const goldPaint = color(0xffcb05); // maize
+    const navyPaint = color(livery === 'police' ? 0x161b26 : 0x1c3a86); // royal blue (the police's, near black)
+    const goldPaint = color(livery === 'police' ? 0xe9edf2 : 0xffcb05); // maize (the police's, white)
     const redPaint = whitePaint;
 
     const baseLivery = mix(
@@ -536,7 +542,6 @@ function createLoftedHelicopterMaterial() {
   mat.roughnessNode = mix(mix(float(0.20), float(0.05), rawWindowMask), float(0.55), max(isSkid, isRotor));
   mat.metalnessNode = mix(mix(float(0.35), float(0.88), rawWindowMask), float(0.82), isExhaust);
 
-  _heliLoftedMat = mat;
   return mat;
 }
 

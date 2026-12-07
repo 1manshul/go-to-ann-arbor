@@ -58,9 +58,10 @@ function insideRing(ring, x, z) {
 }
 
 function collect(yard) {
-  const boxes = [], hedges = [], blobs = [], links = [];
-  // a box `w` across, `h` high and `len` long, standing at (x, y, z), its length along `yaw`
-  const box = (list, x, y, z, yaw, w, h, len, color, seed) => list.push({ x, y, z, yaw, w, h, len, color: vary(color, seed).clone() });
+  const boxes = [], hedges = [], blobs = [], links = [], panels = [];
+  // a box `w` across, `h` high and `len` long, standing at (x, y, z), its length along `yaw` (`panel`: the fence panel
+  // it's part of, which goes over as one)
+  const box = (list, x, y, z, yaw, w, h, len, color, seed, panel = null) => list.push({ x, y, z, yaw, w, h, len, color: vary(color, seed).clone(), panel });
   const ground = (x, z) => groundHeight(x, z) + LIFT.lawn;
 
   yard.forEach((it, n) => {
@@ -70,26 +71,38 @@ function collect(yard) {
       const dx = (bx - ax) / len, dz = (bz - az) / len, yaw = Math.atan2(dx, dz), h = it.h || 1;
       const at = (t) => [ax + dx * t, az + dz * t];
       const style = it.style || 'rail';
+      // in panels of 3 to 4 m, each of which a car can knock over by itself (knockdowns.js): its posts, rails,
+      // pickets or boards, or chain link, its own
+      const count = Math.max(1, Math.round(len / 3.5)), plen = len / count;
+      const own = [];
+      for (let k = 0; k < count; k++) {
+        const [cx, cz] = at(plen * (k + 0.5));
+        own.push({ x: cx, z: cz, yaw, len: plen, h, chain: style === 'chainlink', boxes: [], links: [] });
+      }
+      panels.push(...own);
+      const panelAt = (t) => own[Math.min(count - 1, Math.max(0, Math.floor(t / plen - 1e-6)))];
       // posts every 2.4 m and at both ends
       const posts = Math.max(1, Math.round(len / 2.4));
       for (let k = 0; k <= posts; k++) {
-        const [x, z] = at(len * k / posts);
+        const t = len * k / posts, [x, z] = at(t);
         const pw = style === 'chainlink' ? 0.06 : 0.1;
-        box(boxes, x, ground(x, z), z, yaw, pw, h + 0.05, pw, style === 'chainlink' ? '#8a8c8a' : it.color, n + k);
+        box(boxes, x, ground(x, z), z, yaw, pw, h + 0.05, pw, style === 'chainlink' ? '#8a8c8a' : it.color, n + k, panelAt(t));
       }
-      const [mx, mz] = at(len / 2), y = ground(mx, mz);
-      if (style === 'solid') box(boxes, mx, y, mz, yaw, 0.04, h, len, it.color, n);
-      else if (style === 'chainlink') {
-        box(boxes, mx, y + h - 0.03, mz, yaw, 0.045, 0.045, len, '#8a8c8a', n);
-        links.push({ x: mx, y, z: mz, yaw, w: 0.015, h: h - 0.03, len, color: vary(it.color || '#8a8c8a', n).clone() });
-      } else {
-        // rails: two on a rail fence, top and bottom behind the pickets on a picket fence
-        for (const f of [0.28, 0.82]) box(boxes, mx, y + h * f - 0.04, mz, yaw, 0.05, 0.08, len, it.color, n + f);
-        if (style === 'picket') {
-          for (let t = 0.12; t < len - 0.05; t += 0.14) {
-            const [x, z] = at(t);
-            box(boxes, x + Math.cos(yaw) * 0.04, ground(x, z), z - Math.sin(yaw) * 0.04, yaw, 0.022, h, 0.075, it.color, n + t);
-          }
+      for (const P of own) {
+        const mx = P.x, mz = P.z, y = ground(mx, mz);
+        if (style === 'solid') box(boxes, mx, y, mz, yaw, 0.04, h, plen, it.color, n, P);
+        else if (style === 'chainlink') {
+          box(boxes, mx, y + h - 0.03, mz, yaw, 0.045, 0.045, plen, '#8a8c8a', n, P);
+          links.push({ x: mx, y, z: mz, yaw, w: 0.015, h: h - 0.03, len: plen, color: vary(it.color || '#8a8c8a', n).clone(), panel: P });
+        } else {
+          // rails: two on a rail fence, top and bottom behind the pickets on a picket fence
+          for (const f of [0.28, 0.82]) box(boxes, mx, y + h * f - 0.04, mz, yaw, 0.05, 0.08, plen, it.color, n + f, P);
+        }
+      }
+      if (style === 'picket') {
+        for (let t = 0.12; t < len - 0.05; t += 0.14) {
+          const [x, z] = at(t);
+          box(boxes, x + Math.cos(yaw) * 0.04, ground(x, z), z - Math.sin(yaw) * 0.04, yaw, 0.022, h, 0.075, it.color, n + t, panelAt(t));
         }
       }
       return;
@@ -144,18 +157,19 @@ function collect(yard) {
     }
   });
 
-  return { boxes, hedges, blobs, links };
+  return { boxes, hedges, blobs, links, panels };
 }
 
 function buildDraftedYard(group, yard) {
-  const { boxes, links } = collect(yard);
+  const { boxes, links, panels } = collect(yard);
   const place = (geo, mat, list, name, shadow) => {
-    if (!list.length) return;
+    if (!list.length) return null;
     const mesh = new THREE.InstancedMesh(geo, mat, list.length);
     list.forEach((b, i) => {
       tmpQ.setFromAxisAngle(UP, b.yaw);
       mesh.setMatrixAt(i, tmpM.compose(tmpP.set(b.x, b.y, b.z), tmpQ, tmpS.set(b.w, b.h, b.len)));
       mesh.setColorAt(i, b.color);
+      b.panel?.[list === links ? 'links' : 'boxes'].push(mesh, i);
     });
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -163,12 +177,30 @@ function buildDraftedYard(group, yard) {
     mesh.castShadow = shadow;
     mesh.receiveShadow = true;
     mesh.name = name;
+    mesh.userData.cullDistance = 500; // (hidden far off, square by square, with the town's other small things)
     group.add(mesh);
+    return mesh;
   };
   const unitBox = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
   place(unitBox, new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.85 }), boxes, 'DraftedYardBoxes', true);
   place(unitBox, new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.4, transparent: true, opacity: 0.4, depthWrite: false }), links, 'DraftedYardChainLink', false);
-  return { boxes: boxes.length, links: links.length };
+  // Each panel solid to a car, a thin box along it: driven into fast enough (about 18 mph for wood, 25 for chain link:
+  // knockdowns.js) it breaks off its neighbours and goes over flat, away from the car, slowing it; slower, it stops the
+  // car. Walkers and riders step over (or through) as before.
+  const fences = [];
+  for (const P of panels) {
+    const parts = [...P.boxes, ...P.links];
+    if (!parts.length) continue;
+    const g = groundHeight(P.x, P.z), cs = Math.cos(P.yaw), sn = Math.sin(P.yaw), hx = 0.08, hz = P.len / 2;
+    const ex = Math.abs(cs) * hx + Math.abs(sn) * hz, ez = Math.abs(sn) * hx + Math.abs(cs) * hz;
+    // (it goes over square to its line, on the far side from the car)
+    const nx = cs, nz = -sn;
+    const aim = (dx, dz) => (dx * nx + dz * nz >= 0 ? [nx, nz] : [-nx, -nz]);
+    fences.push({ minX: P.x - ex, maxX: P.x + ex, minZ: P.z - ez, maxZ: P.z + ez, minY: g - 0.2, maxY: g + LIFT.lawn + P.h,
+      obb: { cx: P.x, cz: P.z, hx, hz, cs, sn }, thin: true, stepOn: (x, z, y, mode) => mode !== 'car',
+      knock: { kind: P.chain ? 'chainlink' : 'yardfence', x: P.x, z: P.z, g: g + LIFT.lawn, height: P.h, parts, aim, down: false } });
+  }
+  return { boxes: boxes.length, links: links.length, fences };
 }
 
 // The yard's shrubs, the beds' plants and the hedges (in pieces) as trees.js createShrubs takes them

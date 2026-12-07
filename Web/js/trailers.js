@@ -1,10 +1,13 @@
 import * as THREE from 'three/webgpu';
 import { attribute, float, mix, smoothstep, positionGeometry, normalWorld, vec3 } from 'three/tsl';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { asset, log } from '../lamp-game.js';
 import { groundHeight, groundTilt, waterLevel, riverDepth, riverbedHeight } from './terrain.js';
 import { inCascades } from './cascades.js';
 import { PARKING_LOTS } from './city-config.js';
+import { GEO } from './city-geodata.js';
+import { curbParking, linkOf } from './curb-parking.js';
+import { polygonContains } from './building-collision.js';
 
 // Trucks with trailers: semis (a long-nosed sleeper tractor pulling a 53 ft box trailer, or a 48 ft flatbed with
 // lumber on it) and pickups towing a boat on its trailer or an enclosed V-nose cargo trailer. In traffic (traffic.js:
@@ -529,6 +532,200 @@ const RAMP_GEO = {
 };
 const TIPPED = { boattrailer: 'boatramp', flatbed: 'flatramp' };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// A rollback: a medium-duty tow truck's conventional cab on a tandem chassis with a 28 ft steel car-carrier bed, slid
+// back and tilted so its tail touches the road and its head stands over the cab's roof: a ramp to drive up from behind
+// and fly off over the cab. Parked at the curb of the main streets (below) and out on the main roads and freeways
+// (traffic.js, a few of its trucks) with the bed tilted. Its origin is the ground under the middle of its whole length,
+// +z forward. `deck(lz)` is the bed's top at lz along it; `profile` what's driven on, front to back as rampTop reads a
+// loose trailer's: up the bed, over the cab's roof, down onto the hood.
+// ---------------------------------------------------------------------------------------------------------------------
+const ROLLBACK = {
+  half: 5.75, halfW: 1.25, tail: -5.75, tailY: 0.16, head: 2.42, headY: 3.02, bedW: 2.44, cabBack: 2.3, cabFront: 4.12,
+  roof: 2.78, hoodY: 1.86, nose: 5.75, steerZ: 4.62, driveZ: [-0.55, -1.9], tyre: 0.5, mass: 11500,
+  // as traffic.js and vehicle-lights.js read a car's: the headlamps and the front
+  headlight: [0.82, 1.3], zFront: 5.75, wheelRadius: 0.5
+};
+ROLLBACK.slope = (ROLLBACK.headY - ROLLBACK.tailY) / (ROLLBACK.head - ROLLBACK.tail);
+ROLLBACK.tilt = Math.atan(ROLLBACK.slope);
+const rollbackDeck = (lz) => ROLLBACK.tailY + (lz - ROLLBACK.tail) * ROLLBACK.slope;
+// (driven on: [lz, height], back to front)
+ROLLBACK.profile = [[ROLLBACK.tail - 0.25, 0.02], [ROLLBACK.tail, ROLLBACK.tailY], [ROLLBACK.head, ROLLBACK.headY],
+  [ROLLBACK.head + 0.02, ROLLBACK.roof + 0.06], [ROLLBACK.cabFront - 0.25, ROLLBACK.roof + 0.06], [ROLLBACK.cabFront, ROLLBACK.hoodY], [ROLLBACK.nose - 0.15, ROLLBACK.hoodY - 0.25]];
+// the paints a rollback comes in: wrecker white, red, a deep blue, school-bus yellow, black
+const ROLLBACK_PAINTS = ['#e9e9e4', '#a31d1b', '#1d3566', '#e0a815', '#1b1c1e', '#e9e9e4'];
+// the top of the rollbacks' beds, cabs and hoods at (x, z) (-Infinity off them): each { x, z, yaw, y? (its ground),
+// pitch? (as it's drawn: up toward its front when positive) };
+// not a bed far above y (on an overpass over them); `wide`, how far out past its sides counts
+function rollbackTop(list, x, z, y, wide = 0) {
+  let top = -Infinity;
+  if (!list) return top;
+  const R = ROLLBACK, p = R.profile;
+  for (const r of list) {
+    const dx = x - r.x, dz = z - r.z;
+    if (r.gone || dx * dx + dz * dz > 50) continue;
+    const sn = Math.sin(r.yaw), cs = Math.cos(r.yaw), lz = dx * sn + dz * cs;
+    if (Math.abs(dx * cs - dz * sn) > R.bedW / 2 + wide || lz < p[0][0] || lz > p[p.length - 1][0]) continue;
+    const g = r.y ?? groundHeight(r.x, r.z);
+    for (let i = 0; i + 1 < p.length; i++) {
+      if (lz > p[i + 1][0]) continue;
+      const h = g + p[i][1] + (p[i + 1][1] - p[i][1]) * (lz - p[i][0]) / (p[i + 1][0] - p[i][0]) + lz * Math.sin(r.pitch || 0);
+      // (nothing goes under a rollback's bed: only something far below it, under an overpass it's on, isn't lifted)
+      if (!(h > y + 4)) top = Math.max(top, h);
+      break;
+    }
+  }
+  return top;
+}
+// a tyre with a rounded tread and sidewalls (lathed), its wheel: a steel disc with its hand holes and lug nuts, the hub
+function truckTyre(parts, x, y, z, r, w, outward, inner = false) {
+  const prof = [];
+  for (let i = 0; i <= 12; i++) {
+    const a = -Math.PI / 2 + (i / 12) * Math.PI;
+    prof.push(new THREE.Vector2(r * 0.66 + (r * 0.34) * (0.86 + 0.14 * Math.cos(a)) + (Math.cos(a) > 0.3 ? 0 : -0.01), (w / 2) * Math.sin(a)));
+  }
+  prof.unshift(new THREE.Vector2(r * 0.64, -w / 2)); prof.push(new THREE.Vector2(r * 0.64, w / 2));
+  parts.push(piece(new THREE.LatheGeometry(prof, 28).rotateZ(Math.PI / 2), TYRE, x, y, z));
+  // the tread's grooves round it
+  for (const t of [-0.22, 0.22]) parts.push(piece(new THREE.TorusGeometry(r * 0.995, 0.012, 4, 36).rotateY(Math.PI / 2), 0x0b0b0c, x + t * w, y, z));
+  if (inner) return;
+  const face = x + outward * (w / 2 - 0.02);
+  parts.push(cyl(r * 0.6, r * 0.6, 0.05, 0xd0d3d6, face, y, z, 28, 0, 0, Math.PI / 2, SHINE));
+  parts.push(cyl(r * 0.3, r * 0.42, 0.08, 0xb8bcc0, face + outward * 0.04, y, z, 24, 0, 0, Math.PI / 2, SHINE));
+  for (let k = 0; k < 8; k++) {
+    const a = (k / 8) * Math.PI * 2;
+    parts.push(cyl(0.022, 0.022, 0.05, 0x8a8e92, face + outward * 0.09, y + Math.cos(a) * r * 0.22, z + Math.sin(a) * r * 0.22, 6, 0, 0, Math.PI / 2, SHINE));
+    const b = a + Math.PI / 8;
+    parts.push(cyl(0.05, 0.05, 0.06, 0x2a2c2e, face + outward * 0.01, y + Math.cos(b) * r * 0.46, z + Math.sin(b) * r * 0.46, 10, 0, 0, Math.PI / 2));
+  }
+  parts.push(cyl(0.09, 0.11, 0.12, 0x9ea2a6, face + outward * 0.1, y, z, 16, 0, 0, Math.PI / 2, SHINE));
+}
+// a panel along the rollback's length lofted from cross-sections [z, [[x, y], ...] half-outline, right side]: the hood,
+// the cab, mirrored across x
+function lofted(stations, hex, opt = 0) {
+  const n = stations[0][1].length, pos = [];
+  const at = (s, i, sx) => [sx * s[1][i][0], s[1][i][1], s[0]];
+  for (let k = 0; k + 1 < stations.length; k++) {
+    const a = stations[k], b = stations[k + 1];
+    for (const sx of [-1, 1]) {
+      for (let i = 0; i + 1 < n; i++) {
+        const p = [at(a, i, sx), at(a, i + 1, sx), at(b, i + 1, sx), at(b, i, sx)];
+        const tri = sx > 0 ? [p[0], p[1], p[2], p[0], p[2], p[3]] : [p[0], p[2], p[1], p[0], p[3], p[2]];
+        for (const q of tri) pos.push(...q);
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  // shaded smooth round its curves and over its middle, its corners (the windshield's foot and top, a fender's edge
+  // turned down) left sharp
+  return piece(toCreasedNormals(g, Math.PI / 3), hex, 0, 0, 0, 0, 0, 0, opt);
+}
+// its cab, hood and frame, the tanks and toolboxes and the tandem's fenders (and its tyres, `tyres`): the wrecker's
+// too (special-vehicles.js), `bare`: without what the wrecker has its own of (the light bar and its strobes, the
+// toolboxes, the tandem's fenders and flaps), so none of it is drawn twice in the same place
+function rollbackCab(parts, tyres = true, bare = false) {
+  const R = ROLLBACK, P = 0xffffff;
+  // the frame rails, the front bumper, the tow plate under it
+  for (const x of [-0.45, 0.45]) parts.push(box(0.22, 0.3, 8.6, DK, x, 0.92, 1.25));
+  parts.push(box(2.38, 0.34, 0.26, CH, 0, 0.66, R.nose - 0.13, 0, 0, 0, SHINE));
+  parts.push(box(2.1, 0.08, 0.2, DK, 0, 0.47, R.nose - 0.2));
+  for (const sx of [-1, 1]) parts.push(cyl(0.05, 0.05, 0.22, 0xd2a21e, sx * 0.5, 0.66, R.nose + 0.02, 10, Math.PI / 2, 0, 0));
+  // the hood: a rounded loft from the grille back to the cowl, its fenders flared out over the steer axle
+  const hood = (z, top, w) => [z, [[0, top], [w * 0.55, top - 0.03], [w * 0.88, top - 0.12], [w, top - 0.34], [w, 1.0]]];
+  parts.push(lofted([hood(R.nose - 0.32, R.hoodY - 0.24, 0.78), hood(R.nose - 0.7, R.hoodY - 0.08, 0.86), hood(R.cabFront + 0.5, R.hoodY, 0.9), hood(R.cabFront, R.hoodY + 0.02, 0.92)], P, PAINT | GLOSS));
+  parts.push(box(1.52, 0.86, 0.06, CH, 0, R.hoodY - 0.72, R.nose - 0.3, 0, 0, 0, SHINE));
+  for (let i = 0; i < 7; i++) parts.push(box(1.36, 0.05, 0.05, 0x141516, 0, R.hoodY - 1.06 + i * 0.11, R.nose - 0.27));
+  for (const sx of [-1, 1]) {
+    fender(parts, sx * 0.96, R.tyre + 0.06, R.steerZ, 0.64, 0.46, P, PAINT | GLOSS, -0.3, Math.PI * 0.95);
+    parts.push(box(0.42, 0.42, 1.1, P, sx * 1.02, 1.02, R.steerZ - 0.1, 0, 0, 0, PAINT | GLOSS));
+    // the headlamps in their bezels, the turn lamps, the marker on the fender
+    parts.push(cyl(0.13, 0.13, 0.08, LAMP, sx * R.headlight[0], R.headlight[1], R.nose - 0.3, 18, Math.PI / 2, 0, 0, SHINE));
+    parts.push(cyl(0.16, 0.16, 0.06, CH, sx * R.headlight[0], R.headlight[1], R.nose - 0.34, 18, Math.PI / 2, 0, 0, SHINE));
+    parts.push(box(0.2, 0.1, 0.06, AMBER, sx * 1.0, 1.12, R.nose - 0.42));
+    parts.push(box(0.04, 0.06, 0.14, AMBER, sx * 1.235, 1.2, R.steerZ + 0.3));
+  }
+  // the cab: a loft from the cowl up the raked windshield to the roof and down its back, the glass, doors, steps,
+  // mirrors on their arms, the amber light bar across the roof and the strobes on its corners
+  const cab = (z, top, w, belt) => [z, [[0, top], [w * 0.7, top - 0.02], [w * 0.96, top - 0.1], [w, belt], [w, 1.02]]];
+  parts.push(lofted([cab(R.cabFront, R.hoodY + 0.04, 1.08, R.hoodY - 0.1), cab(R.cabFront - 0.06, R.hoodY + 0.12, 1.1, R.hoodY),
+    cab(R.cabFront - 0.72, R.roof, 1.18, R.hoodY + 0.02), cab(R.cabBack + 0.08, R.roof, 1.2, R.hoodY + 0.02), cab(R.cabBack, R.roof - 0.06, 1.2, R.hoodY)], P, PAINT | GLOSS));
+  const wsTilt = Math.atan2(0.66, R.roof - R.hoodY - 0.12);
+  parts.push(box(2.0, 0.92, 0.03, GL, 0, (R.roof + R.hoodY) / 2 + 0.02, R.cabFront - 0.39, -wsTilt, 0, 0, SHINE));
+  parts.push(box(0.06, 0.94, 0.05, DK, 0, (R.roof + R.hoodY) / 2 + 0.02, R.cabFront - 0.38, -wsTilt));
+  parts.push(box(1.4, 0.4, 0.03, GL, 0, R.roof - 0.42, R.cabBack - 0.01, 0, 0, 0, SHINE));
+  for (const sx of [-1, 1]) {
+    parts.push(box(0.03, 0.56, 1.0, GL, sx * 1.205, R.roof - 0.42, (R.cabBack + R.cabFront) / 2 - 0.12, 0, 0, 0, SHINE));
+    parts.push(box(0.02, 1.62, 0.02, 0x101112, sx * 1.212, 1.86, R.cabBack + 0.12));
+    parts.push(box(0.02, 1.0, 0.02, 0x101112, sx * 1.212, 1.65, R.cabFront - 0.1));
+    parts.push(box(0.03, 0.04, 0.22, CH, sx * 1.22, 1.92, R.cabBack + 0.32, 0, 0, 0, SHINE));
+    for (const y of [0.56, 0.9]) parts.push(box(0.3, 0.04, 0.46, 0x9da1a5, sx * 1.12, y, (R.cabBack + R.cabFront) / 2 - 0.1, 0, 0, 0, SHINE));
+    parts.push(rod([sx * 1.2, 2.32, R.cabFront - 0.25], [sx * 1.46, 2.25, R.cabFront - 0.15], 0.018, DK));
+    parts.push(rod([sx * 1.2, 1.9, R.cabFront - 0.25], [sx * 1.46, 1.98, R.cabFront - 0.15], 0.018, DK));
+    parts.push(box(0.08, 0.46, 0.2, DK, sx * 1.48, 2.12, R.cabFront - 0.14));
+    parts.push(box(0.012, 0.4, 0.15, GL, sx * 1.48, 2.12, R.cabFront - 0.25, 0, 0, 0, SHINE));
+    if (!bare) parts.push(box(0.14, 0.12, 0.14, AMBER, sx * 0.82, R.roof + 0.13, (R.cabBack + R.cabFront) / 2 - 0.2, 0, 0, 0, SHINE));
+    // the fuel tank and the toolboxes along the frame under the bed
+    parts.push(cyl(0.27, 0.27, 1.1, 0xa8acb0, sx * 0.95, 0.78, 1.55, 20, Math.PI / 2, 0, 0, SHINE));
+    if (bare) continue;
+    parts.push(box(0.5, 0.52, 1.3, 0xc6cacd, sx * 0.98, 0.98, 0.35, 0, 0, 0, SHINE));
+    for (let k = 0; k < 6; k++) parts.push(box(0.012, 0.5, 0.05, 0x8d9195, sx * 1.235, 0.98, -0.2 + k * 0.22));
+  }
+  if (!bare) {
+    parts.push(box(1.7, 0.12, 0.22, 0x1e1f21, 0, R.roof + 0.07, (R.cabBack + R.cabFront) / 2 - 0.2));
+    for (let k = 0; k < 6; k++) parts.push(box(0.2, 0.08, 0.16, AMBER, -0.65 + k * 0.26, R.roof + 0.16, (R.cabBack + R.cabFront) / 2 - 0.2, 0, 0, 0, SHINE));
+  }
+  // the tandem's fenders, flaps, the tail lamps on the frame's end
+  for (const sx of [-1, 1]) {
+    if (bare) break;
+    parts.push(box(0.66, 0.05, 2.55, DK, sx * 0.93, 1.13, (R.driveZ[0] + R.driveZ[1]) / 2));
+    parts.push(box(0.6, 0.62, 0.03, 0x0d0d0e, sx * 0.93, 0.7, R.driveZ[1] - 0.72));
+  }
+  parts.push(box(1.9, 0.14, 0.16, DK, 0, 0.62, -2.98));
+  if (tyres) {
+    for (const sx of [-1, 1]) {
+      truckTyre(parts, sx * 1.0, R.tyre, R.steerZ, R.tyre, 0.3, sx);
+      for (const z of R.driveZ) { truckTyre(parts, sx * 0.72, R.tyre, z, R.tyre, 0.27, -sx, true); truckTyre(parts, sx * 1.04, R.tyre, z, R.tyre, 0.27, sx); }
+    }
+  }
+  return parts;
+}
+// (`tyres` false: without them, for the player's, whose wheels turn: special-vehicles.js)
+function rollbackGeo(tyres = true) {
+  const R = ROLLBACK, parts = rollbackCab([], tyres), BED = 0x2b2e31, ALU = 0xb9bec2;
+  // the bed, tilted: built level along -z from its head and swung down about it
+  const bedLen = Math.hypot(R.head - R.tail, R.headY - R.tailY), bed = [];
+  const bz = (t) => -t; // (along the bed from its head)
+  bed.push(box(R.bedW, 0.08, bedLen, ALU, 0, -0.04, -bedLen / 2, 0, 0, 0, GLOSS));
+  for (let t = 0.3; t < bedLen - 0.2; t += 0.3) bed.push(box(R.bedW - 0.12, 0.012, 0.04, 0x7d8286, 0, 0.004, bz(t)));
+  for (const sx of [-1, 1]) {
+    bed.push(box(0.12, 0.24, bedLen, BED, sx * (R.bedW / 2 - 0.06), -0.08, -bedLen / 2, 0, 0, 0, GLOSS));
+    for (let t = 0.5; t < bedLen - 0.4; t += 0.75) bed.push(box(0.06, 0.06, 0.08, 0x141516, sx * (R.bedW / 2 + 0.02), -0.05, bz(t)));
+    bed.push(box(0.16, 0.3, bedLen - 0.6, BED, sx * 0.48, -0.32, -bedLen / 2 + 0.2));
+    // the side lamps along it
+    for (let t = 1; t < bedLen; t += 2.6) bed.push(box(0.03, 0.05, 0.1, AMBER, sx * (R.bedW / 2 + 0.01), -0.1, bz(t)));
+  }
+  // its cross members under it, the tail's tapered plate and its rollers, the red lamps, the winch at the head and its cable
+  for (let t = 0.6; t < bedLen - 0.4; t += 0.9) bed.push(box(R.bedW - 0.3, 0.12, 0.1, BED, 0, -0.2, bz(t)));
+  bed.push(box(R.bedW, 0.04, 0.7, 0x8f9498, 0, -0.02, bz(bedLen - 0.35), -0.12, 0, 0, GLOSS));
+  for (const sx of [-1, 1]) bed.push(cyl(0.09, 0.09, 0.5, 0x3a3d40, sx * 0.62, -0.14, bz(bedLen - 0.5), 14, 0, 0, Math.PI / 2));
+  for (const sx of [-1, 1]) bed.push(box(0.18, 0.08, 0.05, RED, sx * 1.0, -0.12, bz(bedLen) - 0.01, 0, 0, 0, SHINE));
+  bed.push(box(0.9, 0.36, 0.5, 0x232527, 0, -0.32, -0.3));
+  bed.push(cyl(0.16, 0.16, 0.7, 0x4b4f53, 0, -0.18, -0.32, 16, 0, 0, Math.PI / 2));
+  bed.push(rod([0, -0.12, -0.5], [0, 0.03, -bedLen + 0.9], 0.012, 0x6c7074));
+  bed.push(box(0.2, 0.06, 0.16, 0x9da1a5, 0, 0.05, -bedLen + 0.85, 0, 0, 0, SHINE));
+  const bedGeo = merge(bed).rotateX(-R.tilt).translate(0, R.headY, R.head);
+  parts.push(bedGeo);
+  // the hydraulic rams from the frame up to the bed, and the pivot at the frame's tail
+  const pivotZ = -2.9, ramZ = 0.6;
+  for (const sx of [-1, 1]) {
+    parts.push(rod([sx * 0.62, 1.0, ramZ], [sx * 0.62, rollbackDeck(ramZ - 1.2) - 0.4, ramZ - 1.2], 0.09, 0x3a3d40, GLOSS, 14));
+    parts.push(rod([sx * 0.62, rollbackDeck(ramZ - 1.2) - 0.4, ramZ - 1.2], [sx * 0.62, rollbackDeck(ramZ - 1.5) - 0.3, ramZ - 1.5], 0.05, CH, SHINE, 12));
+    parts.push(rod([sx * 0.55, 1.05, pivotZ], [sx * 0.55, rollbackDeck(pivotZ) - 0.38, pivotZ], 0.12, DK, 0, 10));
+  }
+  return merge(parts);
+}
+
 const TRAILER_GEO = { van: vanGeo, flatbed: flatbedGeo, boat: boatGeo, boattrailer: boatTrailerGeo, cargo: cargoGeo };
 
 // The rigs' one material: the vertex colours, the painted parts in the rig's colour (`tint`, a vertex attribute on the
@@ -598,6 +795,7 @@ function createRigDrawer(group, counts) {
     meshes[key] = m;
   };
   if (counts.tractor) make('tractor', SHARED.tractor ??= tractorGeo(true), counts.tractor);
+  if (counts.rollback) make('rollback', SHARED.rollback ??= rollbackGeo(), counts.rollback);
   for (const k of Object.keys(TRAILERS)) if (counts[k]) make(k, SHARED[k] ??= TRAILER_GEO[k](true), counts[k]);
   for (const k of Object.keys(RAMP_GEO)) if (counts[k]) make(k, SHARED[k] ??= RAMP_GEO[k](), counts[k]);
   if (counts.runabout) make('runabout', SHARED.runabout ??= runaboutGeo(), counts.runabout);
@@ -735,7 +933,96 @@ function hullDistance(x, z, bx, bz, yaw) {
   return Math.hypot(Math.max(0, Math.abs(dx * cs - dz * sn) - RUNABOUT.halfW), Math.max(0, Math.abs(dx * sn + dz * cs) - RUNABOUT.halfL));
 }
 
-async function buildTruckRigs(group) {
+// The rollbacks parked at the curb: on the main streets (OpenStreetMap's primary to tertiary roads) with a parking lane,
+// on a straight run of it long enough and clear of the corners, a few hundred metres apart; { x, z, yaw }
+// (and the snowplows' and wreckers' spots, special-vehicles.js: another `seed`, a shorter clear `runUp` behind, kept
+// `apart` from each other and from the spots in `avoid`); `keep`: what's built after them that they must keep off, the
+// posts along the street (`posts`, { x, z, r }: lamp posts, poles, the shelters' posts) and the blocks shut for road work
+// (`closures`, traffic.js's edges)
+function rollbackSpots(most = 9, nearTrack = null, solids = [], seed = 17, runUp = 30, apart = 320, avoid = [], keep = null) {
+  const G = GEO.roadGraph, N = G?.nodes, out = [];
+  if (!G) return out;
+  // (the posts by 8 m cells, looked up round each spot)
+  const postCells = new Map(), CELL = 8;
+  for (const o of keep?.posts || []) {
+    const k = Math.floor(o.x / CELL) * 65536 + Math.floor(o.z / CELL);
+    let list = postCells.get(k);
+    if (!list) postCells.set(k, list = []);
+    list.push(o);
+  }
+  const posted = (x, z, pad) => {
+    const ix = Math.floor(x / CELL), iz = Math.floor(z / CELL);
+    for (let a = ix - 1; a <= ix + 1; a++) for (let b = iz - 1; b <= iz + 1; b++) {
+      for (const o of postCells.get(a * 65536 + b) || []) if (Math.hypot(o.x - x, o.z - z) < (o.r || 0.2) + pad) return true;
+    }
+    return false;
+  };
+  const shut = (x, z) => (keep?.closures || []).some((e) => {
+    if (e.sx === undefined) return false;
+    const t = (x - e.sx) * e.dx + (z - e.sz) * e.dz;
+    return t > -14 && t < e.len + 14 && Math.abs((x - e.sx) * e.dz - (z - e.sz) * e.dx) < 14;
+  });
+  // (whether something solid stands at (x, z) a metre up: of `solids`, the colliders near the spot, `near`)
+  let near = [];
+  const blocked = (x, z) => {
+    const y = groundHeight(x, z) + 1;
+    for (const c of near) {
+      if (x < c.minX || x > c.maxX || z < c.minZ || z > c.maxZ || y > c.maxY || y < (c.minY ?? -Infinity) || c.thin) continue;
+      if (c.polygon) { if (polygonContains(c.polygon, x, z)) return true; continue; }
+      const o = c.obb;
+      if (!o) return true;
+      const dx = x - o.cx, dz = z - o.cz;
+      if (Math.abs(dx * o.cs - dz * o.sn) < o.hx && Math.abs(dx * o.sn + dz * o.cs) < o.hz) return true;
+    }
+    return false;
+  };
+  const all = [];
+  for (const [a, b, ni, w, lanes, dir, flat, cls = 4, bike = 0, , , , bits = 0] of G.links) {
+    if (cls < 1 || cls > 3) continue;
+    const pts = [[N[a * 2], N[a * 2 + 1]]];
+    for (let i = 0; i < flat.length; i += 2) pts.push([flat[i], flat[i + 1]]);
+    pts.push([N[b * 2], N[b * 2 + 1]]);
+    const park = curbParking(bits, bike, linkOf(w, lanes, dir, cls, pts, G.names[ni]));
+    if (!park.right && !park.left) continue;
+    let run = 0;
+    const total = pts.reduce((t, p, i) => t + (i ? Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0), 0);
+    for (let i = 1; i < pts.length; i++) {
+      const [x0, z0] = pts[i - 1], [x1, z1] = pts[i], L = Math.hypot(x1 - x0, z1 - z0);
+      // a straight 18 m of it, its middle 16 m or more from either end
+      if (L > 18 && Math.min(run + L / 2, total - run - L / 2) > 16) {
+        const tx = (x1 - x0) / L, tz = (z1 - z0) / L;
+        for (const side of [1, -1]) {
+          const lane = side > 0 ? park.right : park.left;
+          if (!lane) continue;
+          const nx = -tz * side, nz = tx * side, off = w / 2 - lane / 2 - 0.05;
+          const x = (x0 + x1) / 2 + nx * off, z = (z0 + z1) / 2 + nz * off;
+          // (and not where a railway crosses: the truck, nor its run up behind it)
+          const yaw = side > 0 ? Math.atan2(tx, tz) : Math.atan2(-tx, -tz), sy = Math.sin(yaw), cy = Math.cos(yaw);
+          let rail = false;
+          for (let lz = -runUp; lz <= 10 && nearTrack && !rail; lz += 3) rail = nearTrack(x + sy * lz, z + cy * lz, 6);
+          // nor where anything solid stands on it or its run up (a wall, a shelter, a building's corner)
+          if (!rail) near = solids.filter((c) => c.maxX > x - 40 && c.minX < x + 40 && c.maxZ > z - 40 && c.minZ < z + 40);
+          for (let lz = -runUp; lz <= 7 && !rail; lz += 1.5) {
+            for (const d of [0, 1.2, -1.2]) rail ||= blocked(x + sy * lz + cy * d, z + cy * lz - sy * d);
+          }
+          // nor over a post at the curb (a lamp post, a pole, a shelter's), nor on a block shut for road work
+          for (let lz = -7; lz <= 7 && !rail; lz += 1.5) rail = posted(x + sy * lz, z + cy * lz, 1.4);
+          rail ||= shut(x, z);
+          if (!rail) all.push({ x, z, yaw, k: hash(x, z, seed) });
+        }
+      }
+      run += L;
+    }
+  }
+  all.sort((p, q) => p.k - q.k);
+  for (const c of all) {
+    if (out.length >= most) break;
+    if (out.every((o) => Math.hypot(o.x - c.x, o.z - c.z) > apart) && avoid.every((o) => Math.hypot(o.x - c.x, o.z - c.z) > 60)) out.push(c);
+  }
+  return out;
+}
+
+async function buildTruckRigs(group, nearTrack = null, solids = [], keep = null) {
   let docks = [], slips = [];
   try { docks = JSON.parse(new TextDecoder().decode(await asset('data/truck-docks.json'))).docks || []; } catch (e) { log(`[rigs] no dock data: ${e}`); }
   try { slips = JSON.parse(new TextDecoder().decode(await asset('data/boat-docks.json'))).slips || []; } catch (e) { log(`[rigs] no launches: ${e}`); }
@@ -784,12 +1071,17 @@ async function buildTruckRigs(group) {
     t.home = [t.x, t.z, t.yaw];
   }
   for (const s of semis) s.home = [s.x, s.z, s.yaw];
+  // the rollbacks at the curb, beds down: ramps (`rollbackTop`)
+  const rollbacks = rollbackSpots(9, nearTrack, solids, 17, 30, 320, [], keep).map((r, k) => {
+    const [pitch, roll] = groundTilt(r.x, r.z, r.yaw, 9, 2.2);
+    return { ...r, pitch, roll, y: groundHeight(r.x, r.z), hex: ROLLBACK_PAINTS[k % ROLLBACK_PAINTS.length], home: [r.x, r.z, r.yaw], gone: false };
+  });
 
   const SPARE = 10, LOOSE = 8; // rigs the player leaves somewhere new
   const drawer = createRigDrawer(group, {
     tractor: semis.length + SPARE, van: semis.length + SPARE, flatbed: semis.length + SPARE,
     boat: towed.length + SPARE, boattrailer: towed.length + SPARE, runabout: 12, cargo: towed.length + SPARE,
-    boatramp: LOOSE, flatramp: LOOSE, cargoramp: LOOSE, vanramp: LOOSE, lumber: LOOSE
+    boatramp: LOOSE, flatramp: LOOSE, cargoramp: LOOSE, vanramp: LOOSE, lumber: LOOSE, rollback: rollbacks.length + SPARE
   });
   // the boxes: a semi's tractor and trailer; a pickup's trailer (the pickup is parked-cars.js's)
   const colliders = [];
@@ -815,6 +1107,33 @@ async function buildTruckRigs(group) {
     r.cols.forEach((c, i) => Object.assign(c, fresh[i]));
   };
   for (const r of [...semis, ...towed]) rebox(r);
+  // a parked rollback's: the cab and the hood (solid; their tops are driven over), and thin walls under its bed's
+  // edges where the bed's high enough to be driven into from the side (made again where it's moved to: the same boxes)
+  const reboxRollback = (r) => {
+    const R = ROLLBACK, sn = Math.sin(r.yaw), cs = Math.cos(r.yaw), up = Math.sin(r.pitch);
+    const at = (lz) => [r.x + sn * lz, r.z + cs * lz];
+    const fresh = [];
+    // (the cab's under the bed's head, which overhangs it: its box starts past the head, and comes up only to where a
+    // car driven up the bed is well above it; the cab's roof above that is rampTop's)
+    const cab = obb(...at((R.head + 0.3 + R.cabFront) / 2), r.yaw, R.halfW, (R.cabFront - R.head - 0.3) / 2, 0);
+    cab.maxY = r.y + R.roof - 1.3 + up * (R.head + 0.3);
+    const hood = obb(...at((R.cabFront + R.nose) / 2), r.yaw, R.halfW - 0.1, (R.nose - R.cabFront) / 2, 0);
+    hood.maxY = r.y + R.hoodY + up * R.nose;
+    fresh.push(cab, hood);
+    for (let z = R.tail + 1; z < R.head; z += 1.2) {
+      const h = rollbackDeck(z);
+      if (h < 0.45) continue;
+      for (const sx of [-1, 1]) {
+        const c = obb(r.x + sn * z + cs * sx * (R.bedW / 2 + 0.02), r.z + cs * z - sn * sx * (R.bedW / 2 + 0.02), r.yaw, 0.06, 0.6, 0);
+        c.maxY = r.y + h - 0.15 + up * z; c.thin = true; c.rampSide = true; delete c.solid;
+        fresh.push(c);
+      }
+    }
+    for (const c of fresh) c.rollback = r;
+    if (!r.cols) { r.cols = fresh; colliders.push(...fresh); return; }
+    r.cols.forEach((c, i) => { for (const k of Object.keys(c)) delete c[k]; Object.assign(c, fresh[i]); });
+  };
+  for (const r of rollbacks) reboxRollback(r);
   let changed = true;
   const launched = []; // boats off their trailers the player left floating: { x, z, yaw, thex }
   const pose = {};
@@ -837,6 +1156,11 @@ async function buildTruckRigs(group) {
       drawer.draw(t.trailer, pose.x, pose.y, pose.z, pose.yaw, pose.pitch, pose.roll, t.tpaint);
     }
     for (const l of loose) drawLoose(l);
+    for (const r of rollbacks) {
+      if (r.gone) continue;
+      r.paint ??= rgbOf(r.hex);
+      drawer.draw('rollback', r.x, r.y, r.z, r.yaw, r.pitch, r.roll, r.paint);
+    }
     for (const b of launched) {
       b.paint ??= rgbOf(b.thex);
       drawer.draw('runabout', b.x, (b.dry ? b.y : waterLevel(b.x, b.z) ?? b.y) - RUNABOUT.waterline, b.z, b.yaw, b.dry ? b.pitch : 0, b.dry ? b.roll : 0, b.paint);
@@ -889,13 +1213,47 @@ async function buildTruckRigs(group) {
     }
     return best;
   }
-  function stepLoose(l, dt, vehicles) {
+  function stepLoose(l, dt, vehicles, traffic) {
     const s = TRAILERS[l.trailer], R = RAMPS[l.trailer], sn = Math.sin(l.yaw), cs = Math.cos(l.yaw);
     if (l.v) {
-      // let go on the move, it rolls on and slows to a stop, or against something
+      // let go on the move, it rolls on and slows to a stop (coasting free when slung fast), or against something
       const d = l.v * Math.min(dt, 0.05), end = d > 0 ? s.front + 0.8 : s.rear - 0.8;
-      if (hooks.clear(l.hx + sn * (end + d), l.hz + cs * (end + d), 0.9, groundHeight(l.hx, l.hz))) { l.hx += sn * d; l.hz += cs * d; } else l.v = 0;
-      l.v = Math.sign(l.v) * Math.max(0, Math.abs(l.v) - 5 * dt);
+      const fx = l.hx + sn * (end + d), fz = l.hz + cs * (end + d);
+      // (nor through a vehicle: the truck that let it go braking ahead of it, a car in traffic; met anywhere across
+      // the trailer's end, its corners as well as its middle)
+      const meets = (x, z, yaw, hw, hl) => {
+        const vs = Math.sin(yaw), vc = Math.cos(yaw);
+        for (const k of [-1, 0, 1]) {
+          const dx = fx + cs * s.halfW * k - x, dz = fz - sn * s.halfW * k - z;
+          if (Math.abs(dx * vc - dz * vs) < hw + 0.2 && Math.abs(dx * vs + dz * vc) < hl + 0.2) return true;
+        }
+        return false;
+      };
+      let into = null, closing = 0;
+      for (const v of vehicles) {
+        if (!v.chassisPivot) continue;
+        const c = Math.sign(l.v) * (l.v - (v.speed || 0) * Math.cos(v.heading - l.yaw));
+        if (c >= 0.5 && meets(v.position.x, v.position.z, v.heading, v.boxW ?? 0.95, v.boxL ?? 2.3)) { into = v; closing = c; break; }
+      }
+      for (let i = 0; !into && i < traffic.length; i++) {
+        const v = traffic[i];
+        if (!v.edge || Math.abs(v.x - fx) > 12 || Math.abs(v.z - fz) > 12) continue;
+        const yaw = v.yaw + (v.yawOffset || 0), long = v.bodyType === 'semi' || v.bodyType === 'rollback' || v.bus;
+        const c = Math.sign(l.v) * (l.v - (v.speed || 0) * Math.cos(yaw - l.yaw));
+        if (c >= 0.5 && meets(v.x, v.z, yaw, long ? 1.3 : 0.95, long ? 5 : 2.3)) { into = v; closing = c; }
+      }
+      if (into) {
+        // the knock of it, and what it hit pushed along by it (a car in traffic only brakes, as it does for a crash)
+        hooks.hit?.(fx, groundHeight(fx, fz) + 0.7, fz, closing);
+        if (into.chassisPivot) {
+          const push = closing * s.mass / (s.mass + (into.drive?.mass || 1500)) * Math.sign(l.v), vs = Math.sin(into.heading), vc = Math.cos(into.heading);
+          const px = sn * push, pz = cs * push, along = px * vs + pz * vc;
+          into.speed = (into.speed || 0) + along;
+          into.vx = (into.vx || 0) + px - vs * along; into.vz = (into.vz || 0) + pz - vc * along;
+        } else into.speed = Math.max(0, (into.speed || 0) - closing * 0.5);
+        l.v = 0;
+      } else if (hooks.clear(fx, fz, 0.9, groundHeight(l.hx, l.hz))) { l.hx += sn * d; l.hz += cs * d; } else l.v = 0;
+      l.v = Math.sign(l.v) * Math.max(0, Math.abs(l.v) - (Math.abs(l.v) > 6 ? 2.5 : 5) * dt);
       changed = true;
       if (!l.v) setCols(l, closedCols(l));
       return;
@@ -1013,7 +1371,7 @@ async function buildTruckRigs(group) {
   // the top of one at (x, z) for something at height `y`, or -Infinity; `wide`: how far past its edges something
   // centred there still overlaps it (a car's half-width: it's up on it once any of it is over it, not driven into it)
   function rampTop(x, z, y, wide = 0) {
-    let top = -Infinity;
+    let top = Math.max(rollbackTop(rollbacks, x, z, y, wide), moving ? rollbackTop(moving(), x, z, y, wide) : -Infinity);
     for (const l of loose) {
       if (!l.profile) continue;
       const dx = x - l.hx, dz = z - l.hz;
@@ -1031,9 +1389,10 @@ async function buildTruckRigs(group) {
     return top;
   }
   // each frame: a pickup's trailer follows its pickup if a crash shoved it (parked-cars.js `nearest` finds it, `host`)
-  // (`tow`: where the vehicles are that a loose trailer waits to be clear of; `dt`)
-  function update(parked, dt = 0, vehicles = []) {
-    for (const l of loose) stepLoose(l, dt, vehicles);
+  // (`tow`: where the vehicles are that a loose trailer waits to be clear of; `dt`; `traffic`, the cars out on the road
+  // one slung may roll into)
+  function update(parked, dt = 0, vehicles = [], traffic = []) {
+    for (const l of loose) stepLoose(l, dt, vehicles, traffic);
     if (parked) {
       for (const t of towed) {
         if (t.gone) continue;
@@ -1204,6 +1563,11 @@ async function buildTruckRigs(group) {
       r.gone = false;
       rebox(r);
     }
+    heldRollback = null;
+    for (const r of rollbacks) {
+      if (r.home) standRollback(r, ...r.home);
+      else if (!r.gone) { r.gone = true; for (const c of r.cols) c.maxY = -Infinity; }
+    }
     changed = true;
   }
   // where parked-cars.js parks the pickups that tow them, and keeps every other car off the rigs
@@ -1215,16 +1579,76 @@ async function buildTruckRigs(group) {
       if (Math.abs(dx * o.cs - dz * o.sn) < o.hx + 1.6 && Math.abs(dx * o.sn + dz * o.cs) < o.hz + 1.6) return true;
     }
     for (const t of towed) if (Math.hypot(t.x - x, t.z - z) < 3.6) return true;
+    // (and the curb lane clear for a run up behind a rollback's bed)
+    for (const r of rollbacks) {
+      const dx = x - r.x, dz = z - r.z, sn = Math.sin(r.yaw), cs = Math.cos(r.yaw), lz = dx * sn + dz * cs;
+      if (Math.abs(dx * cs - dz * sn) < 2.4 && lz > ROLLBACK.tail - 24 && lz < ROLLBACK.nose + 2) return true;
+    }
     return false;
   };
+  // The rollbacks, driven by the player (special-vehicles.js has the driven one): stood at (x, z) facing yaw, its
+  // bed down behind it a ramp there; the one parked nearest (x, z) within `reach` of its sides; taken (gone from its
+  // spot, its look); left where the player got out (the one they took, moved there); a reloaded game's, gone again
+  const ROLLBACK_HEX = (r) => parseInt(String(r.hex).replace('#', ''), 16);
+  function standRollback(r, x, z, yaw) {
+    const [pitch, roll] = groundTilt(x, z, yaw, 9, 2.2);
+    Object.assign(r, { x, z, yaw, pitch, roll, y: groundHeight(x, z), gone: false, paint: null });
+    reboxRollback(r);
+    changed = true;
+  }
+  let heldRollback = null;
+  function nearestRollback(x, z, reach) {
+    let best = null;
+    for (const r of rollbacks) {
+      if (r.gone) continue;
+      const sn = Math.sin(r.yaw), cs = Math.cos(r.yaw), dx = x - r.x, dz = z - r.z;
+      // (from beside its cab, as the other trucks are taken: not from behind its bed)
+      const lx = Math.abs(dx * cs - dz * sn) - ROLLBACK.halfW, lz = dx * sn + dz * cs;
+      const d = Math.hypot(Math.max(0, lx), Math.max(0, ROLLBACK.head - 1 - lz, lz - ROLLBACK.nose));
+      if (d < reach && (!best || d < best.d)) best = { d, x: r.x, z: r.z, yaw: r.yaw, r };
+    }
+    return best;
+  }
+  function takeRollback(r) {
+    if (heldRollback && heldRollback !== r && heldRollback.gone) standRollback(heldRollback, ...heldRollback.home);
+    heldRollback = r;
+    r.gone = true;
+    for (const c of r.cols) c.maxY = -Infinity;
+    changed = true;
+    return { kind: 'rollback', hex: ROLLBACK_HEX(r) };
+  }
+  function leaveRollback(look, x, z, yaw) {
+    // (one taken from traffic: a spare, while there's room to draw it)
+    let r = heldRollback || rollbacks.find((o) => o.gone && ROLLBACK_HEX(o) === look.hex) || rollbacks.find((o) => o.gone);
+    heldRollback = null;
+    if (!r && rollbacks.length < drawer.meshes.rollback.instanceMatrix.count) rollbacks.push(r = { hex: '#e9e9e4', home: null });
+    if (!r) return [];
+    if (look.hex != null && ROLLBACK_HEX(r) !== look.hex) r.hex = '#' + look.hex.toString(16).padStart(6, '0');
+    standRollback(r, x, z, yaw);
+    return r.cols;
+  }
+  function claimRollback(look, x, z) {
+    let best = null, bestD = Infinity;
+    for (const r of rollbacks) {
+      if (r.gone) continue;
+      const d = (r.x - x) ** 2 + (r.z - z) ** 2 + (look.hex != null && ROLLBACK_HEX(r) !== look.hex ? 1e9 : 0);
+      if (d < bestD) { bestD = d; best = r; }
+    }
+    // (not one far off: the one being driven was taken from traffic)
+    if (best && bestD < 900) takeRollback(best);
+  }
   redraw();
-  log(`[rigs] ${semis.length} semis at docks, ${towed.filter((t) => t.trailer === 'boat').length} boats and ${towed.filter((t) => t.trailer === 'cargo').length} cargo trailers parked`);
-  return { group, colliders, semis, towed, update, nearest, take, leave, trailerAt, takeTrailer, leaveTrailer, claim, home,
+  log(`[rigs] ${rollbacks.length} rollbacks at the curb, ${semis.length} semis at docks, ${towed.filter((t) => t.trailer === 'boat').length} boats and ${towed.filter((t) => t.trailer === 'cargo').length} cargo trailers parked`);
+  let moving = null;
+  return { set moving(f) { moving = f; }, rollbacks, group, colliders, semis, towed, update, nearest, take, leave, nearestRollback, takeRollback, leaveRollback, claimRollback, trailerAt, takeTrailer, leaveTrailer, claim, home,
     boatAfloat, setBoat, emptyTrailer, nearestBoat, floatBoat, liftBoat, knockBoat, dropBoat, collide, loose, hooks, unhitch, hitch, looseNear, rampTop, bodyOf, boatMoved: () => { changed = true; }, launched, pickupSpots, keepOut, get count() { return semis.length + towed.length; } };
 }
 
 export {
   TRACTOR, TRAILERS, PICKUP_HITCH, TRACTOR_WHEELS, hitchOf, towStep, towStraight, wrap,
   tractorGeo, wheelGeo, TRAILER_GEO, rigMaterial, tinted, setTint, createRigDrawer, trailerPose, paintFor, rgbOf,
-  buildTruckRigs, RUNABOUT, OUTBOARD, runaboutHullGeo, outboardGeo, runaboutFits, boatOff, bunksNear, hullDistance
+  buildTruckRigs, RUNABOUT, OUTBOARD, runaboutHullGeo, outboardGeo, runaboutFits, boatOff, bunksNear, hullDistance,
+  ROLLBACK, rollbackDeck, rollbackGeo, rollbackTop, rollbackSpots, rollbackCab,
+  // (the model makers, for special-vehicles.js)
+  piece, box, cyl, rod, fender, merge, lofted, truckTyre, SHINE, PAINT, GLOSS
 };

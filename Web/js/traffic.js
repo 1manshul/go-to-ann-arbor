@@ -2835,6 +2835,24 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const cosY = Math.cos(rotY);
     const scale = radius / baseRadius;
     dummy.scale.set(scale, scale, scale);
+    // (a cruiser at its own height, up a ramp or in the air off it (chaseVertical): its wheels under its body, tilted
+    // with it, and hanging a little lower off the ground, the springs let out)
+    if (v.ay != null) {
+      const a = v.pitch - (v._tp ?? 0), r = roll - (v._tr ?? 0), h = radius - (v.air ? 0.12 : 0);
+      const ca = Math.cos(a), sa = Math.sin(a), cr = Math.cos(r), sr = Math.sin(r);
+      for (let w = 0; w < 2; w++) {
+        const wz = w === 0 ? halfBase : -halfBase;
+        dummy.rotation.set(v.wheelSpin + w * 0.55, rotY + (w === 0 ? v.steer : 0), r, 'YXZ');
+        for (let s = -1; s <= 1; s += 2) {
+          const x1 = s * halfTrack * cr - h * sr, y1 = s * halfTrack * sr + h * cr;
+          const y2 = y1 * ca - wz * sa, z2 = y1 * sa + wz * ca;
+          dummy.position.set(v.x + x1 * cosY + z2 * sinY, v._gy + y2, v.z - x1 * sinY + z2 * cosY);
+          dummy.updateMatrix();
+          (s < 0 ? leftInst : rightInst).setMatrixAt(i * 2 + w, dummy.matrix);
+        }
+      }
+      return;
+    }
     for (let w = 0; w < 2; w++) {
       const wz = w === 0 ? halfBase : -halfBase;
       dummy.rotation.set(v.wheelSpin + w * 0.55, rotY + (w === 0 ? v.steer : 0), roll, 'YXZ');

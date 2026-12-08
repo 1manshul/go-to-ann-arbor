@@ -880,13 +880,14 @@ async function initApp() {
   };
   const inAny = (list, x, z) => list.some((p) => x >= p.x0 && x <= p.x1 && z >= p.z0 && z <= p.z1 && inRing(p.rings[0], x, z) && !p.rings.slice(1).some((h) => inRing(h, x, z)));
   // where on the tree lawn it stands: from the curb in toward the house (yaw faces the street) to the grass's near
-  // edge, if that's within a metre and a half (any further is a front yard's, behind the sidewalk), and a little in
-  // from it, with a hand's breadth of grass all round its foot; or null, where there's no tree lawn
+  // edge, and a little in from it, with a hand's breadth of grass all round its foot; or null, where there's no grass.
+  // Where a street has no tree lawn (its sidewalk at the curb, as round Greenbrier's courts), the first grass is the
+  // front yard's, just behind the sidewalk, and the box stands there at the yard's edge
   const onTreeLawn = async (p) => {
     const { lawns, paved } = await lawnsOf(Math.floor(p.x / 500) * 100000 + Math.floor(p.z / 500));
     const nx = Math.sin(p.yaw), nz = Math.cos(p.yaw);
     const grass = (x, z) => inAny(lawns, x, z) && !inAny(paved, x, z);
-    for (let d = -0.4; d <= 1.5; d += 0.1) {
+    for (let d = -0.4; d <= 6; d += 0.1) {
       if (!grass(p.x - nx * d, p.z - nz * d)) continue;
       const x = p.x - nx * (d + 0.35), z = p.z - nz * (d + 0.35);
       const ok = [[0, 0], [0.25, 0], [-0.25, 0], [0, 0.3], [0, -0.3]].every(([a, b]) => grass(x + nx * a + nz * b, z + nz * a - nx * b));

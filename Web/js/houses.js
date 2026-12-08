@@ -1438,10 +1438,18 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       // to a box or a slot by the front door. Not in a driveway's mouth, nor at a corner's curb ramps, nor out on a
       // parking lot a house fronts; main.js keeps it off a street tree's or a pole's spot)
       if (walkLen > 0.8 && walkLen < 30 && !historic && !apt && (modern || ranch) && id(24) < 0.8) {
-        const m = Q(doorT + (id(25) < 0.5 ? -1 : 1) * (0.8 + id(26) * 0.6), startD + toStreet - 0.45);
-        const street = nearestRoads(m.x, m.z, 30)[0]?.road;
-        const corner = nearestRoads(m.x, m.z, 14).some(({ road }) => road !== street && road.name !== street?.name);
-        if (!corner && !onCurbCut(m.x, m.z) && ![[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]].some(([a, b]) => onParkingLot(m.x + a, m.z + b))) mailboxes.push(m.x, groundHeight(m.x, m.z) + LAWN_Y, m.z, Math.atan2(N.x, N.z));
+        // (on one side of the walk or, where that's the driveway's mouth, the other; and where the walk meets the curb
+        // right by the driveway, a step or two further along it, clear of the drive)
+        const side = id(25) < 0.5 ? -1 : 1, off = 0.8 + id(26) * 0.6;
+        for (const [s, o] of [[side, off], [-side, off], [side, off + 1.4], [-side, off + 1.4], [side, off + 2.8], [-side, off + 2.8]]) {
+          const m = Q(doorT + s * o, startD + toStreet - 0.45);
+          const street = nearestRoads(m.x, m.z, 30)[0]?.road;
+          const corner = nearestRoads(m.x, m.z, 14).some(({ road }) => road !== street && road.name !== street?.name);
+          if (corner || [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]].some(([a, b]) => onParkingLot(m.x + a, m.z + b))) break;
+          if (onCurbCut(m.x, m.z)) continue;
+          mailboxes.push(m.x, groundHeight(m.x, m.z) + LAWN_Y, m.z, Math.atan2(N.x, N.z));
+          break;
+        }
       }
     }
     houses++;

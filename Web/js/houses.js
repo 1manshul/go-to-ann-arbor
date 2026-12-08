@@ -1576,7 +1576,10 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
   }
 
   if (mailboxes.length) {
-    mailboxGeometry ||= createMailboxGeometry();
+    // Lamp: one geometry for every square's mailboxes, so it's no square's to let go: it keeps its arrays (gpu-only.js)
+    // and its buffers stay when a square leaves (streamHouses). Let go with the first square to leave, every other
+    // square's mailboxes were drawn from empty buffers from then on: gone, with a graphics error a frame.
+    if (!mailboxGeometry) { mailboxGeometry = createMailboxGeometry(); mailboxGeometry.userData.keepArrays = mailboxGeometry.userData.shared = true; }
     mailboxMaterial ||= new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.2 });
     const count = mailboxes.length / 4, sites = [];
     const mesh = instanced(mailboxGeometry, mailboxMaterial, count, 'HouseMailboxes', 220, () => {});
@@ -1665,8 +1668,10 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
         stream.onPosts?.(made, false);
         // (its meshes' render objects and bindings too: a geometry's dispose leaves them in the renderer)
         made.traverse((o) => {
-          if (o.geometry) dropBuffers([...Object.values(o.geometry.attributes), o.geometry.index, o.instanceMatrix, o.instanceColor]);
-          o.geometry?.dispose();
+          // (a geometry the squares share stays, with its buffers: only this mesh's own places go)
+          const own = o.geometry && !o.geometry.userData.shared;
+          if (o.geometry) dropBuffers([...(own ? [...Object.values(o.geometry.attributes), o.geometry.index] : []), o.instanceMatrix, o.instanceColor]);
+          if (own) o.geometry.dispose();
           if (o.isMesh) o.dispatchEvent({ type: 'dispose' });
         });
         built.delete(k);

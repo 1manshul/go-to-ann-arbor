@@ -923,6 +923,9 @@ async function initApp() {
       setAt(mb.mesh, i, placed[i].setPosition(at.x, groundHeight(at.x, at.z) + LIFT.lawn, at.z));
       list.push(obstacleBox({ x: at.x, z: at.z, r: 0.14, kind: 'postbox', height: 1.2, parts: [mb.mesh, i] }));
     });
+    // (and the mailboxes' bounds found again where they now stand: taken while all were hidden, at the origin with no
+    // size, the renderer would think them out of view and draw none. Their geometry keeps its arrays: houses.js)
+    mb.mesh.boundingSphere = mb.mesh.boundingBox = null;
     postsOf.set(made, list);
     addColliders(list);
   };

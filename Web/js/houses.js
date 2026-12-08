@@ -592,10 +592,11 @@ function createRailMaterial() {
 }
 
 let wallMaterial = null, solidMaterial = null, railMaterial = null, stepMaterial = null, lampMaterial = null;
-let mailboxGeometry = null, mailboxMaterial = null;
+const mailboxGeometry = [null, null];
+let mailboxMaterial = null;
 // A curbside mailbox: a black steel box with a rounded top on a wooden post, its door (+z) to the street and its red
-// flag down on its side
-function createMailboxGeometry() {
+// flag on its side, down, or up for the carrier (`flagUp`: there's mail going out)
+function createMailboxGeometry(flagUp) {
   const parts = [];
   const add = (geo, hex, x, y, z) => {
     const g = geo.toNonIndexed().translate(x, y, z), c = new THREE.Color(hex).convertSRGBToLinear(), n = g.attributes.position.count;
@@ -611,8 +612,13 @@ function createMailboxGeometry() {
   add(new THREE.BoxGeometry(0.17, 0.12, 0.48), BOX, 0, 1.08, 0.02);
   add(new THREE.CylinderGeometry(0.085, 0.085, 0.48, 12, 1, false, -Math.PI / 2, Math.PI).rotateX(Math.PI / 2), BOX, 0, 1.14, 0.02);
   add(new THREE.BoxGeometry(0.17, 0.2, 0.012), 0x2a2c2f, 0, 1.12, 0.265);
-  add(new THREE.BoxGeometry(0.012, 0.03, 0.2), FLAG, 0.092, 1.1, -0.02);
-  add(new THREE.BoxGeometry(0.012, 0.07, 0.05), FLAG, 0.092, 1.13, -0.1);
+  if (flagUp) {
+    add(new THREE.BoxGeometry(0.012, 0.2, 0.03), FLAG, 0.092, 1.2, -0.12);
+    add(new THREE.BoxGeometry(0.012, 0.05, 0.07), FLAG, 0.092, 1.275, -0.1);
+  } else {
+    add(new THREE.BoxGeometry(0.012, 0.03, 0.2), FLAG, 0.092, 1.1, -0.02);
+    add(new THREE.BoxGeometry(0.012, 0.07, 0.05), FLAG, 0.092, 1.13, -0.1);
+  }
   return mergeGeometries(parts);
 }
 
@@ -1587,17 +1593,23 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     // Lamp: one geometry for every square's mailboxes, so it's no square's to let go: it keeps its arrays (gpu-only.js)
     // and its buffers stay when a square leaves (streamHouses). Let go with the first square to leave, every other
     // square's mailboxes were drawn from empty buffers from then on: gone, with a graphics error a frame.
-    if (!mailboxGeometry) { mailboxGeometry = createMailboxGeometry(); mailboxGeometry.userData.keepArrays = mailboxGeometry.userData.shared = true; }
+    // (two of them: the flag down or up, half and half, picked by where the box stands)
+    for (const f of [0, 1]) if (!mailboxGeometry[f]) { const g = mailboxGeometry[f] = createMailboxGeometry(f === 1); g.userData.keepArrays = g.userData.shared = true; }
     mailboxMaterial ||= new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.2 });
-    const count = mailboxes.length / 4, sites = [];
-    const mesh = instanced(mailboxGeometry, mailboxMaterial, count, 'HouseMailboxes', 220, () => {});
+    const count = mailboxes.length / 4, sites = [], which = [];
+    for (let i = 0; i < count; i++) { const h = Math.sin(mailboxes[i * 4] * 12.9898 + mailboxes[i * 4 + 2] * 78.233) * 43758.5453; which.push(h - Math.floor(h) < 0.5 ? 1 : 0); }
+    const meshes = [0, 1].map((f) => {
+      const n = which.filter((w) => w === f).length;
+      return n ? instanced(mailboxGeometry[f], mailboxMaterial, n, 'HouseMailboxes', 220, () => {}) : null;
+    });
+    const next = [0, 0];
     for (let i = 0; i < count; i++) {
-      const o = i * 4;
-      mesh.setMatrixAt(i, mtx.compose(at.set(mailboxes[o], mailboxes[o + 1], mailboxes[o + 2]), q.setFromAxisAngle(up, mailboxes[o + 3]), size.set(1, 1, 1)));
-      sites.push({ x: mailboxes[o], z: mailboxes[o + 2], yaw: mailboxes[o + 3] });
+      const o = i * 4, mesh = meshes[which[i]], j = next[which[i]]++;
+      mesh.setMatrixAt(j, mtx.compose(at.set(mailboxes[o], mailboxes[o + 1], mailboxes[o + 2]), q.setFromAxisAngle(up, mailboxes[o + 3]), size.set(1, 1, 1)));
+      sites.push({ x: mailboxes[o], z: mailboxes[o + 2], yaw: mailboxes[o + 3], mesh, i: j });
     }
-    // (each knocked over by a car, about its post's foot: main.js makes them knockdowns)
-    group.userData.mailboxes = { mesh, sites };
+    // (each thrown by a car that hits it: main.js makes them knockdowns)
+    group.userData.mailboxes = { meshes: meshes.filter(Boolean), sites };
   }
 
   if (plates.length) {

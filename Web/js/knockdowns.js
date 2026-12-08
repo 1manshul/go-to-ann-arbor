@@ -8,7 +8,7 @@ import { random } from '../lamp-game.js';
 // way the car was going, about its foot, speeding up as it goes as a falling pole does, and lands with a bounce; it
 // lies there from then on, in the way where it lies (main.js onLie). The car loses some of its speed in the hit. A
 // fire hydrant is made to break off its flange at a bump: it's thrown ahead of the car, tumbling, bounces along the ground and comes to rest;
-// a mailbox, a trash can, a curb cart (curb-carts.js) or a park bench is thrown the same way. A ball diamond's fence panel
+// a mailbox (a collection box, or a house's on its post), a trash can, a curb cart (curb-carts.js) or a park bench is thrown the same way. A ball diamond's fence panel
 // (ball-diamonds.js) is pushed over flat, the low ones easily, the tall backstop's at a brisker speed. A wooden utility
 // pole takes a car at about 30 mph, and brings its wires down with it (utility-poles.js). In the parks a flagpole, a
 // drinking fountain or a bike rack is tipped over, a grill snapped off its post and thrown, and a picnic shelter that
@@ -32,6 +32,8 @@ const THROWN = {
   // a blue collection box: heavy steel, torn off its bolts, so it goes over and slides more than it flies
   // (`lie`: tall for its foot, it settles over onto its side as it slides, not stood on an end)
   mailbox: { lift: 0.6, rest: 0.3, spin: 0.6, take: 0.4, lie: true },
+  // a house's mailbox on its wooden post, snapped off at the foot: light and top-heavy, so it's flung end over end
+  postbox: { lift: 0.75, rest: 0.1, spin: 1.15, take: 0.08, lie: true },
   // a wheeled cart at the curb: light, and high for its foot, so it goes end over end
   cart: { lift: 0.55, rest: 0.33, spin: 1.25, take: 0.1 },
   bench: { lift: 0.4, rest: 0.25, spin: 0.55, take: 0.45 },
@@ -48,7 +50,7 @@ const REST = { shelter: 0.3, yardfence: 1.5, chainlink: 1.5, poolfence: 1.5 };
 const treeGive = (trunk) => 8.5 * Math.pow(Math.max(0.06, trunk) / 0.2, 1.5);
 
 // What's thrown can be hit again once it's come to rest, where it lies
-const AGAIN = new Set(['cart', 'trash', 'mailbox', 'pump']);
+const AGAIN = new Set(['cart', 'trash', 'mailbox', 'postbox', 'pump']);
 // ...and then gives far sooner than it did bolted down: a pump lying loose is a cabinet pushed along the ground
 const LOOSE = { pump: 2.5 };
 

@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { uv, vec3, float } from 'three/tsl';
+import { uv, vec3, float, length, smoothstep, exp, uniform } from 'three/tsl';
 import {
   buildHelicopterBodyGeometry, buildHelicopterMainRotorGeometry, buildHelicopterTailRotorGeometry,
   createLoftedHelicopterMaterial, createRotorDisc, MAIN_ROTOR, TAIL_ROTOR
@@ -65,7 +65,7 @@ function createPoliceHeli(scene) {
 
   // the searchlight under its nose: a spot on the player (no shadows), and the shaft of it, faint, brighter near the
   // light, as dust and haze in the air catch it (the shaft alone where the quality leaves out the small lights)
-  const spot = new THREE.SpotLight(0xfff4e2, 0, 260, 0.075, 0.55, 1.2);
+  const spot = new THREE.SpotLight(0xfff4e2, 0, 260, 0.075, 0.25, 1.2);
   spot.castShadow = false;
   spot.position.set(0, 0.55, 2.2);
   tilt.add(spot);
@@ -74,13 +74,45 @@ function createPoliceHeli(scene) {
   shaftMat.blending = THREE.AdditiveBlending;
   shaftMat.toneMapped = false;
   // (uv.y 1 at the light, 0 at the ground)
-  shaftMat.colorNode = vec3(1.0, 0.96, 0.88).mul(float(0.0025).add(uv().y.pow(6).mul(0.022)));
+  shaftMat.colorNode = vec3(1.0, 0.96, 0.88).mul(float(0.004).add(uv().y.pow(6).mul(0.04)));
   const shaft = new THREE.Mesh(new THREE.ConeGeometry(1, 1, 24, 1, true).translate(0, -0.5, 0), shaftMat);
   shaft.name = 'PoliceSearchlightShaft';
   shaft.frustumCulled = false;
   shaft.visible = false;
   scene.add(shaft);
+  // the circle it throws on the ground: a lit pool, a little brighter towards its edge, as a searchlight's is
+  // (laid just over the ground, facing up, drawn over what's lit by the spot)
+  const poolMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
+  poolMat.blending = THREE.AdditiveBlending;
+  poolMat.toneMapped = false;
+  const pr = length(uv().sub(0.5)).mul(2); // 0 at its middle, 1 at its edge
+  const edge = exp(pr.sub(0.9).div(0.08).pow(2).negate());
+  poolMat.colorNode = vec3(1.0, 0.96, 0.88).mul(edge.mul(0.12).add(float(0.11).mul(float(1).sub(smoothstep(0.75, 1.0, pr)))));
+  const pool = new THREE.Mesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), poolMat);
+  pool.name = 'PoliceSearchlightPool';
+  pool.frustumCulled = false;
+  pool.visible = false;
+  pool.renderOrder = 2;
+  scene.add(pool);
+  // the glare of the lamp itself, blinding when it's turned on you: a white-hot core in a wide soft bloom, and a faint
+  // haze round that; small seen from the side, filling the view looking up the beam (`blaze`, 0 to 1)
+  const blaze = uniform(0);
+  const glareMat = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, depthTest: true });
+  glareMat.blending = THREE.AdditiveBlending;
+  glareMat.toneMapped = false;
+  const gr = length(uv().sub(0.5)).mul(2);
+  const core = exp(gr.div(0.06).pow(2).negate()).mul(3);
+  const halo = exp(gr.div(0.18).negate()).mul(0.7);
+  const haze = exp(gr.div(0.55).pow(2).negate()).mul(0.12);
+  glareMat.colorNode = vec3(1.0, 0.96, 0.9).mul(core.add(halo.add(haze).mul(blaze))).mul(float(1).sub(smoothstep(0.8, 1.0, gr)));
+  const glare = new THREE.Sprite(glareMat);
+  glare.name = 'PoliceSearchlightGlare';
+  glare.frustumCulled = false;
+  glare.visible = false;
+  scene.add(glare);
   scene.add(root);
+  for (const old of scene.children.filter((c) => (c.name === 'PoliceSearchlightPool' || c.name === 'PoliceSearchlightGlare') && c !== pool && c !== glare)) scene.remove(old);
+  const _cam = new THREE.Vector3();
 
   const pos = root.position, vel = new THREE.Vector3();
   const state = { active: false, leaving: false, position: pos, speed: 0, heading: 0, around: 0, night: false, home: null, taken: false, parked: null, lifting: false };
@@ -93,7 +125,7 @@ function createPoliceHeli(scene) {
     if (state.parked === at) return;
     state.parked = at;
     root.visible = !!at;
-    shaft.visible = false;
+    shaft.visible = pool.visible = glare.visible = false;
     spot.intensity = 0;
     if (!at) return;
     pos.set(at.x, at.y, at.z);
@@ -158,7 +190,7 @@ function createPoliceHeli(scene) {
       const ax = pos.x - (target?.x ?? pos.x), az = pos.z - (target?.z ?? pos.z), l = Math.hypot(ax, az) || 1;
       _to.set(pos.x + (ax / l) * 200, pos.y + 30, pos.z + (az / l) * 200);
       // (gone, and back on its spot, out of their sight)
-      if (!target || l > AWAY) { state.active = false; state.leaving = false; root.visible = false; shaft.visible = false; spot.intensity = 0; state.parked = null; rest(); return; }
+      if (!target || l > AWAY) { state.active = false; state.leaving = false; root.visible = false; shaft.visible = pool.visible = glare.visible = false; spot.intensity = 0; state.parked = null; rest(); return; }
     }
     // flown there: as fast as it takes, easing in, no faster than it flies
     _dir.subVectors(_to, pos);
@@ -202,7 +234,7 @@ function createPoliceHeli(scene) {
     // the searchlight, after dark, on the player
     const lit = state.night && !state.leaving && target;
     spot.intensity = lit ? 9000 : 0;
-    shaft.visible = !!lit;
+    shaft.visible = pool.visible = glare.visible = !!lit;
     if (lit) {
       const gy = groundHeight(target.x, target.z);
       spot.target.position.copy(root.worldToLocal(_to.set(target.x, gy, target.z)));
@@ -217,6 +249,22 @@ function createPoliceHeli(scene) {
       const r = Math.tan(0.075) * L;
       shaft.scale.set(r, L, r);
       shaft.updateMatrixWorld(true);
+      pool.position.set(target.x, gy + 0.12, target.z);
+      pool.scale.set(r * 1.08, 1, r * 1.08);
+      pool.updateMatrixWorld(true);
+      // the glare: how near the camera is to looking straight up the beam at the lamp
+      const cam = state.camera;
+      let on = 0;
+      if (cam) {
+        _cam.setFromMatrixPosition(cam.matrixWorld).sub(_light);
+        const d = _cam.length(), cos = _cam.dot(_dir) / Math.max(d, 1e-3);
+        on = Math.max(0, Math.min(1, (cos - Math.cos(0.75)) / (Math.cos(0.06) - Math.cos(0.75)))) ** 2;
+      }
+      blaze.value = on;
+      glare.position.copy(_light).addScaledVector(_dir, 0.4);
+      const gs = 3 + on * 34;
+      glare.scale.set(gs, gs, 1);
+      glare.updateMatrixWorld(true);
     }
   }
 
@@ -226,7 +274,7 @@ function createPoliceHeli(scene) {
     rest: () => { if (!state.active) rest(); },
     setNight(on) { state.night = on; },
     // gone at once, not flown away (the game put back to its start, main.js resetGame)
-    reset() { state.active = false; state.leaving = false; state.lifting = false; root.visible = false; shaft.visible = false; spot.intensity = 0; vel.set(0, 0, 0); state.parked = null; rest(); },
+    reset() { state.active = false; state.leaving = false; state.lifting = false; root.visible = false; shaft.visible = pool.visible = glare.visible = false; spot.intensity = 0; vel.set(0, 0, 0); state.parked = null; rest(); },
     // standing on its spot within `reach` of (x, z), for the player to take: { x, z, heading, d }, or null
     nearest(x, z, reach) {
       const at = !state.active && state.parked;

@@ -912,20 +912,29 @@ async function initApp() {
     if (!on) { removeColliders(postsOf.get(made) || []); postsOf.delete(made); return; }
     postsOf.set(made, []);
     // (none shown until it's known where they stand)
-    const placed = mb.sites.map((p, i) => getAt(mb.mesh, i));
-    mb.sites.forEach((p, i) => setAt(mb.mesh, i, hidden));
-    const lawn = await Promise.all(mb.sites.map(onTreeLawn));
+    const placed = mb.sites.map((p) => getAt(p.mesh, p.i));
+    mb.sites.forEach((p) => setAt(p.mesh, p.i, hidden));
+    // (where a street tree, a pole or a hydrant stands at its spot, a step or two along the curb either way, clear of it)
+    const clearSpot = async (p) => {
+      const ax = Math.cos(p.yaw), az = -Math.sin(p.yaw);
+      for (const t of [0, 1.3, -1.3, 2.6, -2.6]) {
+        const at = await onTreeLawn({ x: p.x + ax * t, z: p.z + az * t, yaw: p.yaw });
+        if (at && !crowded(at.x, at.z)) return at;
+      }
+      return null;
+    };
+    const lawn = await Promise.all(mb.sites.map(clearSpot));
     if (!postsOf.has(made)) return; // (its houses let go meanwhile)
     const list = [];
     mb.sites.forEach((p, i) => {
       const at = lawn[i];
-      if (!at || crowded(at.x, at.z)) return;
-      setAt(mb.mesh, i, placed[i].setPosition(at.x, groundHeight(at.x, at.z) + LIFT.lawn, at.z));
-      list.push(obstacleBox({ x: at.x, z: at.z, r: 0.14, kind: 'postbox', height: 1.2, parts: [mb.mesh, i] }));
+      if (!at) return;
+      setAt(p.mesh, p.i, placed[i].setPosition(at.x, groundHeight(at.x, at.z) + LIFT.lawn, at.z));
+      list.push(obstacleBox({ x: at.x, z: at.z, r: 0.14, kind: 'postbox', height: 1.2, parts: [p.mesh, p.i] }));
     });
     // (and the mailboxes' bounds found again where they now stand: taken while all were hidden, at the origin with no
     // size, the renderer would think them out of view and draw none. Their geometry keeps its arrays: houses.js)
-    mb.mesh.boundingSphere = mb.mesh.boundingBox = null;
+    for (const mesh of mb.meshes) mesh.boundingSphere = mesh.boundingBox = null;
     postsOf.set(made, list);
     addColliders(list);
   };
@@ -3398,6 +3407,7 @@ async function initApp() {
     ph.home = airportPart.made.policeSpot ?? null;
     ph.taken = controllerManager.entities.helicopter.craft === 'police';
     ph.rest?.();
+    ph.camera = cameraSystem.camera; // (its searchlight's glare, blinding looking up the beam)
     controllerManager.policeHeli = ph;
   }
   const frame = (f) => {

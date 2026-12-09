@@ -898,15 +898,17 @@ for p in tiled(parts(lawn_blocks.difference(parking_union).simplify(0.6))):
     lawns.append([flat(list(p.exterior.coords)[:-1])] + [flat(list(r.coords)[:-1]) for r in p.interiors if Polygon(r).area > 20])
 # The tree lawn: Ann Arbor's residential streets have a strip of grass between the curb and a narrow sidewalk
 TREE_LAWN = (0.6, 2.9)  # from the curb, in meters; the sidewalk is the rest of the ring, 2.9 to SIDEWALK
+# (a block that's mostly park has none; one with a neighbourhood park tucked in, as Greenbrier's and Windemere's are
+# among the houses round Folkstone Ct, keeps its strips along its houses, cut only where the park meets the street)
 strips = []
 for b in blocks:
-    if not b[6] or b[3]:
+    if not b[6] or (b[3] and b[2] > 0.5):
         continue
     q = Polygon(list(zip(b[0][0::2], b[0][1::2])))
     if q.area < 600:
         continue
     strips.append(q.buffer(-TREE_LAWN[0], join_style='mitre').difference(q.buffer(-TREE_LAWN[1], join_style='mitre')))
-tree_lawns = unary_union(strips).difference(parking_union).difference(DOWNTOWN) if strips else Polygon()
+tree_lawns = unary_union(strips).difference(parking_union).difference(parks_union).difference(DOWNTOWN) if strips else Polygon()
 n_strips = 0
 for p in parts(tree_lawns.simplify(0.3)):
     if p.area < 6:

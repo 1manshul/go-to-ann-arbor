@@ -592,10 +592,11 @@ function createRailMaterial() {
 }
 
 let wallMaterial = null, solidMaterial = null, railMaterial = null, stepMaterial = null, lampMaterial = null;
-let mailboxGeometry = null, mailboxMaterial = null;
+const mailboxGeometry = [null, null];
+let mailboxMaterial = null;
 // A curbside mailbox: a black steel box with a rounded top on a wooden post, its door (+z) to the street and its red
-// flag down on its side
-function createMailboxGeometry() {
+// flag on its side, down, or up for the carrier (`flagUp`: there's mail going out)
+function createMailboxGeometry(flagUp) {
   const parts = [];
   const add = (geo, hex, x, y, z) => {
     const g = geo.toNonIndexed().translate(x, y, z), c = new THREE.Color(hex).convertSRGBToLinear(), n = g.attributes.position.count;
@@ -611,8 +612,13 @@ function createMailboxGeometry() {
   add(new THREE.BoxGeometry(0.17, 0.12, 0.48), BOX, 0, 1.08, 0.02);
   add(new THREE.CylinderGeometry(0.085, 0.085, 0.48, 12, 1, false, -Math.PI / 2, Math.PI).rotateX(Math.PI / 2), BOX, 0, 1.14, 0.02);
   add(new THREE.BoxGeometry(0.17, 0.2, 0.012), 0x2a2c2f, 0, 1.12, 0.265);
-  add(new THREE.BoxGeometry(0.012, 0.03, 0.2), FLAG, 0.092, 1.1, -0.02);
-  add(new THREE.BoxGeometry(0.012, 0.07, 0.05), FLAG, 0.092, 1.13, -0.1);
+  if (flagUp) {
+    add(new THREE.BoxGeometry(0.012, 0.2, 0.03), FLAG, 0.092, 1.2, -0.12);
+    add(new THREE.BoxGeometry(0.012, 0.05, 0.07), FLAG, 0.092, 1.275, -0.1);
+  } else {
+    add(new THREE.BoxGeometry(0.012, 0.03, 0.2), FLAG, 0.092, 1.1, -0.02);
+    add(new THREE.BoxGeometry(0.012, 0.07, 0.05), FLAG, 0.092, 1.13, -0.1);
+  }
   return mergeGeometries(parts);
 }
 
@@ -1438,10 +1444,18 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       // to a box or a slot by the front door. Not in a driveway's mouth, nor at a corner's curb ramps, nor out on a
       // parking lot a house fronts; main.js keeps it off a street tree's or a pole's spot)
       if (walkLen > 0.8 && walkLen < 30 && !historic && !apt && (modern || ranch) && id(24) < 0.8) {
-        const m = Q(doorT + (id(25) < 0.5 ? -1 : 1) * (0.8 + id(26) * 0.6), startD + toStreet - 0.45);
-        const street = nearestRoads(m.x, m.z, 30)[0]?.road;
-        const corner = nearestRoads(m.x, m.z, 14).some(({ road }) => road !== street && road.name !== street?.name);
-        if (!corner && !onCurbCut(m.x, m.z) && ![[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]].some(([a, b]) => onParkingLot(m.x + a, m.z + b))) mailboxes.push(m.x, groundHeight(m.x, m.z) + LAWN_Y, m.z, Math.atan2(N.x, N.z));
+        // (on one side of the walk or, where that's the driveway's mouth, the other; and where the walk meets the curb
+        // right by the driveway, a step or two further along it, clear of the drive)
+        const side = id(25) < 0.5 ? -1 : 1, off = 0.8 + id(26) * 0.6;
+        for (const [s, o] of [[side, off], [-side, off], [side, off + 1.4], [-side, off + 1.4], [side, off + 2.8], [-side, off + 2.8]]) {
+          const m = Q(doorT + s * o, startD + toStreet - 0.45);
+          const street = nearestRoads(m.x, m.z, 30)[0]?.road;
+          const corner = nearestRoads(m.x, m.z, 14).some(({ road }) => road !== street && road.name !== street?.name);
+          if (corner || [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]].some(([a, b]) => onParkingLot(m.x + a, m.z + b))) break;
+          if (onCurbCut(m.x, m.z)) continue;
+          mailboxes.push(m.x, groundHeight(m.x, m.z) + LAWN_Y, m.z, Math.atan2(N.x, N.z));
+          break;
+        }
       }
     }
     houses++;
@@ -1579,17 +1593,23 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     // Lamp: one geometry for every square's mailboxes, so it's no square's to let go: it keeps its arrays (gpu-only.js)
     // and its buffers stay when a square leaves (streamHouses). Let go with the first square to leave, every other
     // square's mailboxes were drawn from empty buffers from then on: gone, with a graphics error a frame.
-    if (!mailboxGeometry) { mailboxGeometry = createMailboxGeometry(); mailboxGeometry.userData.keepArrays = mailboxGeometry.userData.shared = true; }
+    // (two of them: the flag down or up, half and half, picked by where the box stands)
+    for (const f of [0, 1]) if (!mailboxGeometry[f]) { const g = mailboxGeometry[f] = createMailboxGeometry(f === 1); g.userData.keepArrays = g.userData.shared = true; }
     mailboxMaterial ||= new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.2 });
-    const count = mailboxes.length / 4, sites = [];
-    const mesh = instanced(mailboxGeometry, mailboxMaterial, count, 'HouseMailboxes', 220, () => {});
+    const count = mailboxes.length / 4, sites = [], which = [];
+    for (let i = 0; i < count; i++) { const h = Math.sin(mailboxes[i * 4] * 12.9898 + mailboxes[i * 4 + 2] * 78.233) * 43758.5453; which.push(h - Math.floor(h) < 0.5 ? 1 : 0); }
+    const meshes = [0, 1].map((f) => {
+      const n = which.filter((w) => w === f).length;
+      return n ? instanced(mailboxGeometry[f], mailboxMaterial, n, 'HouseMailboxes', 220, () => {}) : null;
+    });
+    const next = [0, 0];
     for (let i = 0; i < count; i++) {
-      const o = i * 4;
-      mesh.setMatrixAt(i, mtx.compose(at.set(mailboxes[o], mailboxes[o + 1], mailboxes[o + 2]), q.setFromAxisAngle(up, mailboxes[o + 3]), size.set(1, 1, 1)));
-      sites.push({ x: mailboxes[o], z: mailboxes[o + 2], yaw: mailboxes[o + 3] });
+      const o = i * 4, mesh = meshes[which[i]], j = next[which[i]]++;
+      mesh.setMatrixAt(j, mtx.compose(at.set(mailboxes[o], mailboxes[o + 1], mailboxes[o + 2]), q.setFromAxisAngle(up, mailboxes[o + 3]), size.set(1, 1, 1)));
+      sites.push({ x: mailboxes[o], z: mailboxes[o + 2], yaw: mailboxes[o + 3], mesh, i: j });
     }
-    // (each knocked over by a car, about its post's foot: main.js makes them knockdowns)
-    group.userData.mailboxes = { mesh, sites };
+    // (each thrown by a car that hits it: main.js makes them knockdowns)
+    group.userData.mailboxes = { meshes: meshes.filter(Boolean), sites };
   }
 
   if (plates.length) {

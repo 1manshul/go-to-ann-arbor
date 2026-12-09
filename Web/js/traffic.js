@@ -3989,7 +3989,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const stopped = (mph < 4 && reach < 16) || (mph < 2 && reach < 30) || (!onRoad && stars >= 4 && mph < 2 && heli < 80);
     pursuit.still = stopped ? pursuit.still + dt : 0;
     if (pursuit.state === 'chase') {
-      if (pursuit.still > 1.5) { pursuit.state = 'stopped'; pursuit.since = clock; }
+      if (pursuit.still > 0.6) { pursuit.state = 'stopped'; pursuit.since = clock; }
       // running from them a while: that's an offence of its own, and it gets hotter the longer it goes on
       else if (!pursuit.fled && clock - pursuit.since > 10 && mph > 15 && near < 200) {
         pursuit.fled = true;
@@ -3997,7 +3997,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       }
     } else if (pursuit.state === 'stopped') {
       if (mph > 6) pursuit.state = 'chase';
-      else if (clock - pursuit.since > 3) {
+      else if (clock - pursuit.since > 1.5) {
         const text = wanted.citation();
         // (a few seconds to read each line; main.js takes it down sooner once they drive off)
         onNotice?.(text, Math.min(16, 4 + text.split('\n').length * 1.5), 'citation');

@@ -5,25 +5,27 @@
 // every line of it, and it's wiped clean. Nothing is lost: it's a warning, however long.
 
 // what each is, how bad (`sev`: one star for the small things, two for a crash or a stunt, three for running someone
-// down or ramming a cruiser), and the law; `detail`, where it has one, is said after it ('58 in a 35', 'a tree').
+// down or ramming a cruiser), when it brings stars (`stars`: 'never', on the record only, for the citation when
+// something else brings the police; 'seen', only with a cruiser near enough to see it; 'always', somebody calls it in),
+// and the law; `detail`, where it has one, is said after it ('58 in a 35', 'a tree').
 // `fine` and `jail` (days) are the most the law allows for each: a civil infraction up to $100 and no jail (MCL
 // 257.907, the city's ordinance alike); reckless driving 93 days and $500 (257.626(2)); leaving the scene 90 days and
 // $100 (257.617a, 257.618); fleeing an officer, fourth degree, a felony of two years and $500 (257.602a(2))
 const KINDS = {
-  speed: { sev: 1, fine: 100, law: 'MCL 257.627', what: 'Speeding' },
-  red: { sev: 1, fine: 100, law: 'MCL 257.612', what: 'Disobeying a red signal' },
-  oneway: { sev: 1, fine: 100, law: 'MCL 257.641', what: 'Driving the wrong way on a one-way street' },
-  keepright: { sev: 1, fine: 100, law: 'MCL 257.634', what: 'Failing to keep to the right half of the road' },
-  crosswalk: { sev: 1, fine: 100, law: 'Ann Arbor City Code 10:148', what: 'Failing to stop for a pedestrian in a crosswalk' },
-  sidewalk: { sev: 1, fine: 100, law: 'MCL 257.626b', what: 'Careless driving: on the sidewalk' },
-  fixture: { sev: 1, fine: 100, law: 'MCL 257.621', what: 'Striking fixtures beside the road', list: true },
-  crash: { sev: 2, fine: 100, law: 'MCL 257.626b', what: 'Careless driving: hitting another car' },
-  airtime: { sev: 2, fine: 500, jail: 93, law: 'MCL 257.626', what: 'Reckless driving: leaving the ground' },
-  scene: { sev: 2, fine: 100, jail: 90, law: 'MCL 257.618', what: 'Leaving the scene of a crash' },
-  sceneHurt: { sev: 3, fine: 100, jail: 90, law: 'MCL 257.617a', what: 'Leaving the scene of a crash with an injury' },
-  pedestrian: { sev: 3, fine: 500, jail: 93, law: 'MCL 257.626', what: 'Reckless driving: knocking down a pedestrian' },
-  cop: { sev: 3, fine: 500, jail: 93, law: 'MCL 257.626', what: 'Reckless driving: ramming a police car' },
-  flee: { sev: 2, fine: 500, jail: 730, law: 'MCL 257.602a', what: 'Failing to stop for a police officer' }
+  speed: { sev: 1, stars: 'never', fine: 100, law: 'MCL 257.627', what: 'Speeding' },
+  red: { sev: 1, stars: 'never', fine: 100, law: 'MCL 257.612', what: 'Disobeying a red signal' },
+  oneway: { sev: 1, stars: 'never', fine: 100, law: 'MCL 257.641', what: 'Driving the wrong way on a one-way street' },
+  keepright: { sev: 1, stars: 'never', fine: 100, law: 'MCL 257.634', what: 'Failing to keep to the right half of the road' },
+  crosswalk: { sev: 1, stars: 'never', fine: 100, law: 'Ann Arbor City Code 10:148', what: 'Failing to stop for a pedestrian in a crosswalk' },
+  sidewalk: { sev: 1, stars: 'never', fine: 100, law: 'MCL 257.626b', what: 'Careless driving: on the sidewalk' },
+  fixture: { sev: 1, stars: 'never', fine: 100, law: 'MCL 257.621', what: 'Striking fixtures beside the road', list: true },
+  crash: { sev: 2, stars: 'seen', fine: 100, law: 'MCL 257.626b', what: 'Careless driving: hitting another car' },
+  airtime: { sev: 2, stars: 'never', fine: 500, jail: 93, law: 'MCL 257.626', what: 'Reckless driving: leaving the ground' },
+  scene: { sev: 2, stars: 'seen', fine: 100, jail: 90, law: 'MCL 257.618', what: 'Leaving the scene of a crash' },
+  sceneHurt: { sev: 3, stars: 'always', fine: 100, jail: 90, law: 'MCL 257.617a', what: 'Leaving the scene of a crash with an injury' },
+  pedestrian: { sev: 3, stars: 'always', fine: 500, jail: 93, law: 'MCL 257.626', what: 'Reckless driving: knocking down a pedestrian' },
+  cop: { sev: 3, stars: 'seen', fine: 500, jail: 93, law: 'MCL 257.626', what: 'Reckless driving: ramming a police car' },
+  flee: { sev: 2, stars: 'seen', fine: 500, jail: 730, law: 'MCL 257.602a', what: 'Failing to stop for a police officer' }
 };
 const ORDER = Object.keys(KINDS);
 // what's knocked down, by the kind knockdowns.js gives it: one, and more than one

@@ -1,0 +1,243 @@
+--- three/three.webgpu.js	2026-12-07 12:14:33
++++ three-fork/three.webgpu.js	2026-12-08 23:57:23
+@@ -5883,6 +5883,8 @@
+ 		drawParams.instanceCount = instanceCount;
+ 
+ 		if ( object.isBatchedMesh === true ) return drawParams;
++
++		if ( group !== null && group.isMultiRanges === true ) return drawParams; // three-fork
+ 
+ 		let rangeFactor = 1;
+ 
+@@ -9293,6 +9295,8 @@
+ 
+ 		this.renderItemsIndex = 0;
+ 
++		if ( this.multiRangeItems !== undefined ) this.multiRangeItems.clear(); // three-fork
++
+ 		this.opaque.length = 0;
+ 		this.transparentDoublePass.length = 0;
+ 		this.transparent.length = 0;
+@@ -9380,6 +9384,16 @@
+ 
+ 		if ( this.camera.reversedDepth === true ) z = - z;
+ 
++		// three-fork: a piece of a multi-range mesh adds its range to that mesh's one draw in this list
++		const multiRange = object.multiRange;
++
++		if ( multiRange !== undefined && multiRange !== null && group === null && multiRange.mesh.material === material ) {
++
++			this.pushMultiRange( object, multiRange, groupOrder, z, clippingContext );
++			return;
++
++		}
++
+ 		const renderItem = this.getNextRenderItem( object, geometry, material, groupOrder, z, group, clippingContext );
+ 
+ 		if ( object.occlusionTest === true && this._lastOcclusionObject !== object ) {
+@@ -9415,8 +9429,61 @@
+ 	 * @param {number} groupOrder - The current group order.
+ 	 * @param {number} z - Th 3D object's depth value (z value in clip space).
+ 	 * @param {?number} group - {?Object} group - Only relevant for objects using multiple materials. This represents a group entry from the respective `BufferGeometry`.
++	 * @param {ClippingContext} clippingContext - The current clipping context.
++	 */
++	/**
++	 * three-fork: adds a piece's range (`{ mesh, start, count }`, start in bytes for an indexed geometry, in vertices if
++	 * not) to its multi-range mesh's draw in this list, the first of its pieces putting that draw in the list. The mesh
++	 * (not itself in the scene) holds the pieces' geometry merged, and is drawn with the WebGL backend's multi-draw.
++	 *
++	 * A piece that is an instanced mesh (`multiRange.instanced`) adds itself: its own instances are drawn with the merged
++	 * mesh's geometry and program (WebGLBackend._drawMultiRangeInstances).
++	 *
++	 * @param {Object3D} object - The piece.
++	 * @param {{mesh: Mesh, start: number, count: number, instanced: ?boolean}} multiRange - The piece's range.
++	 * @param {number} groupOrder - The current group order.
++	 * @param {number} z - The piece's depth value.
+ 	 * @param {ClippingContext} clippingContext - The current clipping context.
+ 	 */
++	pushMultiRange( object, multiRange, groupOrder, z, clippingContext ) {
++
++		if ( multiRange.instanced === true && object.count === 0 ) return;
++
++		const items = this.multiRangeItems || ( this.multiRangeItems = new Map() );
++		const mesh = multiRange.mesh;
++
++		let ranges = items.get( mesh );
++
++		if ( ranges === undefined ) {
++
++			const renderItem = this.getNextRenderItem( mesh, mesh.geometry, mesh.material, groupOrder, z, null, clippingContext );
++
++			ranges = renderItem.multiRanges || ( renderItem.multiRanges = { isMultiRanges: true, starts: [], counts: [], members: [], count: 0 } );
++			ranges.count = 0;
++			renderItem.group = ranges;
++
++			items.set( mesh, ranges );
++
++			if ( mesh.material.transparent === true ) this.transparent.push( renderItem );
++			else this.opaque.push( renderItem );
++
++		}
++
++		if ( multiRange.instanced === true ) {
++
++			ranges.members[ ranges.count ] = object;
++
++		} else {
++
++			ranges.starts[ ranges.count ] = multiRange.start;
++			ranges.counts[ ranges.count ] = multiRange.count;
++
++		}
++
++		ranges.count ++;
++
++	}
++
+ 	unshift( object, geometry, material, groupOrder, z, group, clippingContext ) {
+ 
+ 		const renderItem = this.getNextRenderItem( object, geometry, material, groupOrder, z, group, clippingContext );
+@@ -26328,6 +26395,32 @@
+ 		//
+ 
+ 		if ( this._pipelines.isReady( renderObject ) ) {
++
++			// three-fork: a multi-range mesh's ranges in this list, for the backend's multi-draw
++			if ( group !== null && group.isMultiRanges === true ) {
++
++				object._multiDrawStarts = group.starts;
++				object._multiDrawCounts = group.counts;
++				object._multiDrawCount = group.count;
++
++				if ( object.multiRangeInstanced !== undefined ) {
++
++					// each instanced piece's own instance data, uploaded where it changed
++					object._multiRangeMembers = group.members;
++
++					for ( let i = 0; i < group.count; i ++ ) {
++
++						const member = group.members[ i ];
++
++						this._attributes.update( member.instanceMatrix, AttributeType.VERTEX );
++
++						for ( const name of object.multiRangeInstanced ) this._attributes.update( member.geometry.attributes[ name ], AttributeType.VERTEX );
++
++					}
++
++				}
++
++			}
+ 
+ 			this.backend.draw( renderObject, this.info );
+ 
+@@ -36559,10 +36652,95 @@
+ 	 * @param {number} instanceCount - The intance count.
+ 	 * @param {WebGLProgram} programGPU - The raw WebGL shader program.
+ 	 */
++	/**
++	 * three-fork: draws each instanced piece of a multi-range mesh in sight, with the merged mesh's program, geometry and
++	 * bindings, pointing its instanced attributes at the piece's own buffers: one draw of three's for all the pieces, a
++	 * plain instanced draw call for each.
++	 *
++	 * @private
++	 * @param {RenderObject} renderObject - The merged mesh's render object.
++	 * @param {WebGLBufferRenderer} renderer - The internal renderer.
++	 */
++	_drawMultiRangeInstances( renderObject, renderer ) {
++
++		const { gl } = this;
++		const object = renderObject.object;
++
++		// which of the vertex state's slots are instanced, and what each is in a piece: a column of its matrices, or a
++		// geometry attribute of its own
++
++		let slots = renderObject.multiRangeSlots;
++
++		if ( slots === undefined ) {
++
++			slots = renderObject.multiRangeSlots = [];
++
++			const attributes = renderObject.getAttributes();
++
++			for ( let i = 0; i < attributes.length; i ++ ) {
++
++				const attribute = attributes[ i ];
++
++				if ( attribute.isInterleavedBufferAttribute === true && attribute.data === object.instanceMatrix ) {
++
++					slots.push( { location: i, matrix: true, size: attribute.itemSize, offset: attribute.offset * 4 } );
++
++				} else if ( attribute.isInstancedBufferAttribute === true ) {
++
++					const name = Object.keys( object.geometry.attributes ).find( ( key ) => object.geometry.attributes[ key ] === attribute );
++
++					if ( name !== undefined ) slots.push( { location: i, name, size: attribute.itemSize, normalized: attribute.normalized } );
++
++				}
++
++			}
++
++		}
++
++		const members = object._multiRangeMembers;
++		const index = object.geometry.index;
++		const count = index !== null ? index.count : object.geometry.attributes.position.count;
++
++		for ( let m = 0, n = object._multiDrawCount; m < n; m ++ ) {
++
++			const member = members[ m ];
++
++			for ( let s = 0; s < slots.length; s ++ ) {
++
++				const slot = slots[ s ];
++
++				if ( slot.matrix === true ) {
++
++					gl.bindBuffer( gl.ARRAY_BUFFER, this.get( member.instanceMatrix ).bufferGPU );
++					gl.vertexAttribPointer( slot.location, slot.size, gl.FLOAT, false, 64, slot.offset );
++
++				} else {
++
++					const attributeData = this.get( member.geometry.attributes[ slot.name ] );
++
++					gl.bindBuffer( gl.ARRAY_BUFFER, attributeData.bufferGPU );
++					gl.vertexAttribPointer( slot.location, slot.size, attributeData.type, slot.normalized, 0, 0 );
++
++				}
++
++			}
++
++			renderer.renderInstances( 0, count, member.count );
++
++		}
++
++		gl.bindBuffer( gl.ARRAY_BUFFER, null );
++
++	}
++
+ 	_draw( object, renderer, firstVertex, vertexCount, instanceCount, programGPU ) {
+ 
+-		if ( object.isBatchedMesh ) {
++		if ( object.isMultiRangeMesh === true ) { // three-fork
++
++			renderer.renderMultiDraw( object._multiDrawStarts, object._multiDrawCounts, object._multiDrawCount );
+ 
++		} else if ( object.isBatchedMesh ) {
++
+ 			if ( this.hasFeature( 'WEBGL_multi_draw' ) === false ) {
+ 
+ 				const { gl } = this;
+@@ -36715,6 +36893,13 @@
+ 		} else {
+ 
+ 			renderer.index = 0;
++
++		}
++
++		if ( object.isMultiRangeMesh === true && object.multiRangeInstanced !== undefined ) { // three-fork
++
++			this._drawMultiRangeInstances( renderObject, renderer );
++			return;
+ 
+ 		}
+ 

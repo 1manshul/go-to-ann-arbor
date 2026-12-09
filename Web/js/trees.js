@@ -4,6 +4,7 @@ import { TIER, XBOX } from './device-tier.js';
 const MERGE_TREES = TIER.mergeTrees;
 import { log } from '../lamp-game.js';
 import * as THREE from 'three/webgpu';
+import { multiRangeInstanced } from './multi-range.js';
 import { createTreeMaterial, cityUniforms } from './tsl-materials.js';
 import { onSeason } from './seasons.js';
 import { festive, lightStringMaterial, LightStrings, windRound } from './holidays.js';
@@ -1426,6 +1427,9 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     counts.push(0);
     return mesh;
   });
+
+  // (the cells' meshes of each kind of tree drawn as one, each cell still culled on its own: multi-range.js)
+  multiRangeInstanced(instanced);
 
   // Repack only cells whose trees changed level; the meshes and their buffer capacities stay fixed.
   const dirtyCells = new Set();

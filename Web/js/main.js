@@ -39,6 +39,7 @@ import { TouchControls } from './touch-controls.js';
 import { reportTriangles, showTriangles } from './triangle-report.js';
 import { reportMemory, memoryCheckpoint, MEASURE_MEMORY } from './memory-report.js';
 import { gpuOnly, releaseUploaded, useRenderer } from './gpu-only.js';
+import { multiRange, setMultiRangeRenderer } from './multi-range.js';
 import { TIER, XBOX, QUALITY_CHOOSABLE, qualityChoice, setQualityChoice } from './device-tier.js';
 import { FILLS, fillWindow, stageSize, RENDER_SCALE } from './stage.js';
 import { GolfPlay } from './golf-play.js';
@@ -233,7 +234,7 @@ async function initApp() {
   // says so on screen.
   renderer.onDeviceLost = (info) => { renderer._isDeviceLost = true; graphicsGone(info?.message || 'no reason given'); };
   if (renderer._isDeviceLost) graphicsGone('lost before this change');
-  useRenderer(renderer);
+  useRenderer(renderer); setMultiRangeRenderer(renderer);
   installNodeFrameIds(renderer);
   // once a page: which GPU WebGL draws with and how fast its JavaScript runs (gpu-probe.js)
   probe(renderer);
@@ -338,12 +339,16 @@ async function initApp() {
     // (scene-culling.js)
     const culled = cull ? cull(group, [group], QUALITY.shadows) : []; // no stand-ins without shadows
     // (on a phone, its triangles' shared corners shared first: gpu-only.js compactVertices)
+    // (its still meshes that share a material drawn as one, each still culled on its own: multi-range.js)
+    const merged = still ? multiRange(group, renderer) : [];
     if (still) gpuOnly(group, { compact: TIER.name === 'phone' });
+    for (const m of merged) gpuOnly(m);
     return {
       group, made, culled,
       dispose() {
         group.removeFromParent();
         group.traverse((o) => { o.geometry?.dispose(); for (const m of [o.material].flat()) m?.dispose?.(); });
+        for (const m of merged) m.geometry.dispose();
       }
     };
   }

@@ -204,7 +204,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (player.entity && (a === player.entity || b === player.entity)) {
       const other = a === player.entity ? b : a;
       // hitting a cruiser itself, at any speed worth the name, brings that very car after them
-      if (other?.cruiser && speed > 1.5) { if (!other.chase) rammedCop = other; offence('cop'); }
+      if (other?.cruiser && speed > 1.5) { if (!other.chase) rammedCop = other; offence('cop', null, 0, true); }
       else if (speed > 6 && player.mode === 'car' && Math.hypot(player.vx, player.vz) > 5) offence('crash'); // (not just run into)
     }
     if (!collisionListener || speed <= 0.5) return;
@@ -3409,13 +3409,13 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     return false;
   }
-  // something the player did wrong: on the record, and toward the stars if the police saw it (anything worse than the
-  // small things is always seen: somebody calls it in)
+  // something the player did wrong: on the record, and toward the stars as its kind says (wanted.js KINDS `stars`):
+  // the traffic offences never; a hard crash, leaving its scene, ramming a cruiser and running from one only with the
+  // police near enough to see it; hurting someone always
   function offence(kind, detail = null, worst = 0, seen = null, again = 2) {
     if (player.police) return;
-    const sev = KINDS[kind]?.sev ?? 1;
-    // (speeding alone never brings the police: it's only on the record, for the citation when something worse does)
-    wanted.offence(kind, clock, { detail, worst, seen: kind !== 'speed' && (seen ?? (sev >= 2 || policeNear())), again });
+    const when = KINDS[kind]?.stars ?? 'seen';
+    wanted.offence(kind, clock, { detail, worst, seen: when === 'always' || (when === 'seen' && (seen ?? policeNear())), again });
     if (kind === 'crash' || kind === 'pedestrian') scene0 = { x: player.x, z: player.z, hurt: kind === 'pedestrian' || !!scene0?.hurt };
   }
   function trapPlace(v, c) {
@@ -3920,7 +3920,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (scene0 && pursuit.state !== 'stopped' && Math.hypot(player.x - scene0.x, player.z - scene0.z) > 80) {
       const hurt = scene0.hurt;
       scene0 = null;
-      offence(hurt ? 'sceneHurt' : 'scene', null, 0, true, 30);
+      offence(hurt ? 'sceneHurt' : 'scene', null, 0, null, 30);
     }
     const stars = wanted.stars;
     if (!stars) {

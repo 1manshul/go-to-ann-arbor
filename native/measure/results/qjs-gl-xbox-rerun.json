@@ -1,0 +1,48 @@
+{
+ "engine": "0.18.0",
+ "tier": "xbox",
+ "loadSeconds": 158.3,
+ "phases": [
+  {
+   "name": "as loaded",
+   "medianMs": 75.7,
+   "p95Ms": 125.7
+  },
+  {
+   "name": "driving",
+   "medianMs": 44.4,
+   "p95Ms": 65.4
+  }
+ ],
+ "missing": {
+  "fetch services2.arcgis.com": 2,
+  "indexedDB.open": 3,
+  "fetch api.open-meteo.com": 1,
+  "fetch archive-api.open-meteo.com": 1,
+  "image decode": 1,
+  "<audio>.play": 1,
+  "fetch api.weather.gov": 1,
+  "fetch services1.arcgis.com": 1,
+  "fetch api.waterdata.usgs.gov": 1
+ },
+ "frameLines": [],
+ "errors": [
+  "unhandled rejection: TypeError: fetch: no network here (https://services2.arcgis.com/cenCPuKxOZuq6BCE/arcgis/rest/services/Downtown_Street_Closures_2026/FeatureServer/0/query?where=Type%3D%27Road%20Closure%27&outFields=OBJECTID,Street,ProjectName,DateRange,StartDate,EndDate,Map&outSR=4326&geometryPr",
+  "unhandled rejection: TypeError: fetch: no network here (https://services2.arcgis.com/cenCPuKxOZuq6BCE/arcgis/rest/services/Downtown_Street_Closures_2025/FeatureServer/0/query?where=Type%3D%27Road%20Closure%27&outFields=OBJECTID,Street,ProjectName,DateRange,StartDate,EndDate,Map&outSR=4326&geometryPr",
+  "unhandled rejection: TypeError: not a function     at <anonymous> (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/.claude/worktrees/xbox-native-c79606/Web/lamp-game.js:145:65)\n    at Promise (native)\n    at work (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/",
+  "[drape] a worker failed, its share cut here: not a function",
+  "unhandled rejection: TypeError: fetch: no network here (https://api.open-meteo.com/v1/forecast?latitude=42.2808&longitude=-83.743&hourly=snow_depth&start_date=2026-12-07&end_date=2026-12-08&timezone=America%2FDetroit)     at <anonymous> (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newy",
+  "unhandled rejection: TypeError: fetch: no network here (https://archive-api.open-meteo.com/v1/archive?latitude=42.2808&longitude=-83.743&hourly=snow_depth&start_date=2026-12-07&end_date=2026-12-08&timezone=America%2FDetroit)     at <anonymous> (/Users/matt/Library/Application Support/Lamp Nightly/Ap",
+  "unhandled rejection: Error: no media here     at play (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/.claude/worktrees/xbox-native-c79606/native/host/shim/env.js:112:74)\n    at webPlay (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/.claude/worktrees/xbox-nat",
+  "unhandled rejection: TypeError: fetch: no network here (https://api.weather.gov/stations/KARB/observations/latest)     at <anonymous> (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/.claude/worktrees/xbox-native-c79606/native/host/shim/env.js:276:161)\n    at call (native)\n    at ",
+  "unhandled rejection: TypeError: fetch: no network here (https://services1.arcgis.com/FNjlrOFR0aGJ71Tg/ArcGIS/rest/services/Tribar_Release_Surface_Water_PFAS_Sampling_Results/FeatureServer/0/query?where=1%3D1&outFields=WaterbodyName,Description,Date,PFOS_ngL,Latitude,Longitude&f=json)     at <anonymo",
+  "unhandled rejection: TypeError: fetch: no network here (https://api.waterdata.usgs.gov/ogcapi/v1/collections/latest-continuous/items?monitoring_location_id=USGS-04174500&parameter_code=00060&f=json)     at <anonymous> (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/.claude/worktr",
+  "[radio] WCBN would not play in the browser: Error"
+ ],
+ "gl": {
+  "calls": 789226,
+  "draws": 114012,
+  "placeholderUploads": 38,
+  "error": 0
+ }
+}

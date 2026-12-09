@@ -23,6 +23,7 @@ import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 const UNDER_TINT = new THREE.Color(0.32, 0.55, 0.46);
 import { SunLight } from 'three/addons/lights/SunLight.js';
 import { SunLightNode } from 'three/addons/lights/SunLightNode.js';
+import { installShadowCadence } from './shadow-cadence.js';
 import { cityUniforms } from './tsl-materials.js';
 import { groundHeight } from './terrain.js';
 import { hot } from '../lamp-game.js';
@@ -341,6 +342,8 @@ class LightingSystem {
     this.sunLight = new SunLight(0xffca92, 5.8);
     this.sunLight.position.copy(TIME_PRESETS.golden.sunDir);
     this.sunLight.castShadow = true;
+    // its far cascade drawn every other frame (shadow-cadence.js)
+    installShadowCadence();
     // Two cascades share an atlas: use 1536px tiles for fast shadow passes without pegging the GPU.
     const tile = TIER.shadowTile || 1536;
     this.sunLight.shadow.mapSize.set(tile, tile);

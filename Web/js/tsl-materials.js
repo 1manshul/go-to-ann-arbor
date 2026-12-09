@@ -1,5 +1,8 @@
 import * as THREE from 'three/webgpu';
 import {
+  renderGroup,
+  TextureNode,
+  ReferenceNode,
   Fn,
   float,
   vec2,
@@ -112,6 +115,40 @@ cityUniforms.uMenorah ??= uniform(0);
 const LITTER_SIZE = 1024;
 cityUniforms.uLitter ??= uniform(0);
 cityUniforms.uLitterBox ??= uniform(new THREE.Vector4(0, 0, 0, 0));
+// Lamp: these are the whole city's, set once and read by most of its materials. A uniform is otherwise copied into the
+// block of values each object draws with, and every object's block is sent again whenever one of them changes (a
+// gust, the light through a change of the hour): in the block drawn once for each render instead, shared by all.
+function cityWide(u) { if (u?.isUniformNode && u.groupNode !== renderGroup) u.setGroup(renderGroup); return u; }
+for (const u of Object.values(cityUniforms)) cityWide(u);
+// Lamp: likewise each texture's own two values, whether it's read upside down and its uv matrix, which three keeps
+// with every object that samples it and works out again for each: about 9,000 a frame, for a few dozen textures. They
+// hang on the texture alone, so they're worked out once a render and kept in the block shared by all. Not a material's
+// own map and the like (a reference node's texture), which three swaps for each object's material: those stay its own.
+if (!TextureNode.prototype.setupUV.perRender) {
+  const setNodeType = ReferenceNode.prototype.setNodeType;
+  ReferenceNode.prototype.setNodeType = function (type) {
+    const out = setNodeType.call(this, type);
+    if (this.node?.isTextureNode) this.node.perObject = true;
+    return out;
+  };
+  const perRender = (base, u) => {
+    if (u && base.perObject !== true && u.groupNode !== renderGroup) { u.setGroup(renderGroup); u.updateType = 'render'; }
+  };
+  const setupUV = TextureNode.prototype.setupUV;
+  TextureNode.prototype.setupUV = function (builder, uvNode) {
+    const out = setupUV.call(this, builder, uvNode);
+    const base = this.getBase();
+    perRender(base, base._flipYUniform);
+    return out;
+  };
+  TextureNode.prototype.setupUV.perRender = true;
+  const getMatrixUniform = TextureNode.prototype._getMatrixUniform;
+  TextureNode.prototype._getMatrixUniform = function () {
+    const u = getMatrixUniform.call(this);
+    perRender(this.getBase(), u);
+    return u;
+  };
+}
 cityUniforms.litterMap ??= (() => {
   const tex = new THREE.DataTexture(new Uint8Array(LITTER_SIZE * LITTER_SIZE), LITTER_SIZE, LITTER_SIZE, THREE.RedFormat, THREE.UnsignedByteType);
   tex.magFilter = tex.minFilter = THREE.LinearFilter;
@@ -1948,6 +1985,9 @@ class TreeNodeMaterial extends THREE.MeshStandardNodeMaterial {
 // The wind in the trees: which way it blows (xz, toward) and how hard, 1 being a light breeze. Lamp: set from KARB's
 // observed wind (outdoors.js); offline it stays this gentle breeze from the west-north-west. Kept like cityUniforms
 const treeWind = hot(import.meta).keep('treeWind', () => ({ dir: uniform(new THREE.Vector2(0.86, 0.51)), strength: uniform(1) }));
+// (in the uniforms drawn once a render, as cityUniforms are, not copied into each tree's own: the gusts changed every
+// tree's every frame, ~250 uploads of their blocks a frame)
+cityWide(treeWind.dir); cityWide(treeWind.strength);
 const TREE_WIND = treeWind.dir;
 
 /**

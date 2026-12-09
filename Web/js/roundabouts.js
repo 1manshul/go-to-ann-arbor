@@ -5,8 +5,21 @@ import { ROUNDABOUTS } from './roundabout-data.js';
 
 // Lamp: Ann Arbor's roundabouts (roundabout-data.js, from OpenStreetMap's rings: Earhart Rd's three, Geddes Rd's,
 // N Maple's, Nixon's...). Each gets its central island: a raised, curbed disc of lawn inside a truck apron of red
-// pavers a few centimetres over the road, which a bus or a truck may run its back wheels over, the island itself solid.
+// pavers a few centimetres over the road, which a bus or a truck may run its back wheels over, the island itself solid,
+// unless it's hit hard: then it's a jump.
 // road-network.js sends the traffic round it (counterclockwise, keeping right). Two draws for all of them.
+
+// the top of an island's lawn at a point (its curb 24 cm up, the middle mounded to 40), or -Infinity off every island:
+// the ground for a car that flew onto one and drives off it (controllers.js getGroundHeight)
+function islandTop(x, z) {
+  for (let i = 0; i < ROUNDABOUTS.length; i += 3) {
+    const dx = x - ROUNDABOUTS[i], dz = z - ROUNDABOUTS[i + 1];
+    if (Math.abs(dx) > 16 || Math.abs(dz) > 16) continue;
+    const { curb } = islandOf(ROUNDABOUTS[i + 2]), d = Math.hypot(dx, dz);
+    if (d < curb) return groundHeight(x, z) + (d < curb * 0.45 ? 0.4 : 0.24);
+  }
+  return -Infinity;
+}
 
 // the island's outer edge (the apron's) from the ring's nearest centre-line radius, and its curb's
 const islandOf = (r) => {
@@ -57,10 +70,11 @@ function buildRoundabouts(group) {
     band(cx, cz, curb * 0.45, 0.24, 0.4, GRASS);
     let g = Infinity;
     for (let k = 0; k < 8; k++) { const t = (k / 8) * Math.PI * 2; g = Math.min(g, groundHeight(cx + Math.cos(t) * curb, cz + Math.sin(t) * curb)); }
-    // solid: the curbed island (the apron is drivable)
+    // solid: the curbed island (the apron is drivable); a car that hits its curb hard enough flies over it (`jump`:
+    // controllers.js)
     const outer = [];
     for (let k = 0; k < 16; k++) { const t = (k / 16) * Math.PI * 2; outer.push({ x: cx + Math.cos(t) * curb, z: cz + Math.sin(t) * curb }); }
-    colliders.push({ minX: cx - curb, maxX: cx + curb, minZ: cz - curb, maxZ: cz + curb, minY: g - 1, maxY: g + 0.9, polygon: { outer, holes: [] } });
+    colliders.push({ minX: cx - curb, maxX: cx + curb, minZ: cz - curb, maxZ: cz + curb, minY: g - 1, maxY: g + 0.9, polygon: { outer, holes: [] }, jump: { x: cx, z: cz, r: curb } });
     n++;
   }
   if (n) {
@@ -78,4 +92,4 @@ function buildRoundabouts(group) {
   return { colliders, count: n };
 }
 
-export { buildRoundabouts, islandOf };
+export { buildRoundabouts, islandOf, islandTop };

@@ -1,0 +1,57 @@
+{
+ "engine": "Static Hermes, native code",
+ "tier": "xbox",
+ "loadSeconds": 61.2,
+ "phases": [
+  {
+   "name": "idle (as loaded)",
+   "frames": 400,
+   "meanMs": 14.45,
+   "medianMs": 14.03,
+   "p95Ms": 23.19,
+   "maxMs": 67.8,
+   "glCallsPerFrame": 2602,
+   "drawsPerFrame": 402
+  },
+  {
+   "name": "driving",
+   "frames": 400,
+   "meanMs": 12.25,
+   "medianMs": 11.86,
+   "p95Ms": 15.44,
+   "maxMs": 19.5,
+   "glCallsPerFrame": 2552,
+   "drawsPerFrame": 400
+  },
+  {
+   "name": "flying",
+   "frames": 400,
+   "meanMs": 6.53,
+   "medianMs": 6.35,
+   "p95Ms": 8.08,
+   "maxMs": 10.7,
+   "glCallsPerFrame": 1460,
+   "drawsPerFrame": 237
+  }
+ ],
+ "missing": {
+  "fetch services2.arcgis.com": 2,
+  "indexedDB.open": 3,
+  "fetch api.open-meteo.com": 1,
+  "fetch archive-api.open-meteo.com": 1,
+  "image decode": 1,
+  "<audio>.play": 4,
+  "fetch api.weather.gov": 1,
+  "fetch services1.arcgis.com": 1,
+  "fetch api.waterdata.usgs.gov": 1
+ },
+ "frameLines": [
+  "[10.01 s] [frame] ms a frame: player & traffic 2.9, highway 0.2, trains & parked 0.2, animals 0.0, misc 0.0, blocks 0.0, street details 0.1, light, map, weather, sound 0.7, culling 0.5, render 9.4; logic 4.7, render 9.4, GPU n/a; 402 draws, 7.41M triangles; slowest 898 (player & traffic 42, highway 3, trains & parked 83, street details 3, light, map, weather, sound 49, render 716)",
+  "[20.01 s] [frame] ms a frame: player & traffic 2.8, highway 0.2, trains & parked 0.1, animals 0.0, misc 0.0, blocks 0.0, street details 0.1, light, map, weather, sound 0.4, culling 0.5, render 8.4; logic 4.1, render 8.4, GPU n/a; 390 draws, 7.14M triangles; slowest 380 (player & traffic 6, trains & parked 11, street details 11, culling 26, render 326)"
+ ],
+ "errors": [
+  "[drape] a worker failed, its share cut here: undefined cannot be used as a constructor.",
+  "[radio] WCBN would not play in the browser: Error"
+ ],
+ "heapMB": 754
+}

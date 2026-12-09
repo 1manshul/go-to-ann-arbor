@@ -1032,11 +1032,13 @@ function litTree(t, sp) {
   return false;
 }
 const LIT_FAR = 420;
+// the lit trees in a square this big are one draw: their lights, of every species, laid into one geometry where they stand
+const LIT_CELL = 400;
 
 // =====================================================================================================================
 // 5. TREE FIELD: per-tree level of detail, with spatial cells culled separately in the view and shadow passes
 // =====================================================================================================================
-const TREE_CELL_SIZE = 200;
+const TREE_CELL_SIZE = 400; // (twice the side it was: a cell is a draw per kind and level, in the view and each shadow cascade)
 const LOD_NEAR = 105; // full detail within (m)
 const LOD_MID = 420; // coarse cards & branches within; whole-crown cards beyond
 const LOD_HYSTERESIS = 6;
@@ -1301,10 +1303,12 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     treeH[i] = heightOf[sp][variant] * dummy.scale.y;
     dummy.matrix.toArray(mats, i * 16);
     if (festive() && litTree(t, sp)) {
-      const key = `${Math.floor(t.x / TREE_CELL_SIZE)},${Math.floor(t.z / TREE_CELL_SIZE)},${sp * 2 + variant}`;
-      if (!lit.has(key)) lit.set(key, { sp, variant, x: t.x, z: t.z, mats: [] });
-      litOf.set(i, [lit.get(key), lit.get(key).mats.length]);
-      lit.get(key).mats.push(dummy.matrix.clone());
+      const key = `${Math.floor(t.x / LIT_CELL)},${Math.floor(t.z / LIT_CELL)}`;
+      if (!lit.has(key)) lit.set(key, { x0: t.x, x1: t.x, z0: t.z, z1: t.z, trees: [] });
+      const l = lit.get(key);
+      l.x0 = Math.min(l.x0, t.x); l.x1 = Math.max(l.x1, t.x); l.z0 = Math.min(l.z0, t.z); l.z1 = Math.max(l.z1, t.z);
+      litOf.set(i, [l, l.trees.length]);
+      l.trees.push({ shape: treeLightsGeometry(sp, variant), matrix: dummy.matrix.clone(), at: 0 });
     }
     seasonTint(sp, r1, r2, r3, tint);
     data.set([tint.r, tint.g, tint.b, sp + r2 * 0.999], i * 4);
@@ -1605,22 +1609,46 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     return changed;
   }
 
-  // the Christmas lights on some of them, shown near the camera
+  // the Christmas lights on some of them, shown near the camera: a square's lit trees one draw, each tree's lights
+  // laid where it stands (and moved there again when it's knocked over: lay)
+  const _lay = new THREE.Vector3();
+  function lay(l, k, matrix) {
+    const { shape, at } = l.trees[k], src = shape.attributes.position.array, dst = l.mesh.geometry.attributes.position.array;
+    for (let v = 0; v < src.length; v += 3) _lay.fromArray(src, v).applyMatrix4(matrix).toArray(dst, at + v);
+  }
   for (const l of lit.values()) {
-    const m = new THREE.InstancedMesh(treeLightsGeometry(l.sp, l.variant), lightStringMaterial(), l.mats.length);
-    l.mats.forEach((mx, i) => m.setMatrixAt(i, mx));
+    let verts = 0, indices = 0;
+    for (const t of l.trees) { t.at = verts * 3; verts += t.shape.attributes.position.count; indices += t.shape.index.count; }
+    const position = new Float32Array(verts * 3), bulb = new Float32Array(verts * 3), index = new Uint32Array(indices);
+    let io = 0;
+    for (const t of l.trees) {
+      bulb.set(t.shape.attributes.bulb.array, t.at);
+      const src = t.shape.index.array, base = t.at / 3;
+      for (let j = 0; j < src.length; j++) index[io + j] = src[j] + base;
+      io += src.length;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
+    geo.setAttribute('bulb', new THREE.BufferAttribute(bulb, 3));
+    geo.setIndex(new THREE.BufferAttribute(index, 1));
+    geo.userData.keepArrays = true; // rewritten when a lit tree is knocked over (gpu-only.js)
+    const m = new THREE.Mesh(geo, lightStringMaterial());
+    l.mesh = m;
+    l.trees.forEach((t, k) => lay(l, k, t.matrix));
+    geo.computeBoundingSphere();
     m.name = 'TreeLights';
     m.visible = false;
-    m.computeBoundingSphere();
-    l.mesh = m;
+    m.userData.litBox = [l.x0, l.x1, l.z0, l.z1];
     if (litMeshes.length) m.userData.sharesPipelineWith = litMeshes[0];
     group.add(m);
     litMeshes.push(m);
   }
   function showLights(p) {
+    const far = LIT_FAR * Math.max(0.6, TIER.farCut || 1), on = festive();
     for (const m of litMeshes) {
-      const c = m.boundingSphere.center;
-      m.visible = festive() && Math.hypot(c.x - p.x, c.z - p.z) < LIT_FAR * Math.max(0.6, TIER.farCut || 1);
+      // by the nearest of its trees' square
+      const [x0, x1, z0, z1] = m.userData.litBox;
+      m.visible = on && Math.hypot(Math.max(x0 - p.x, 0, p.x - x1), Math.max(z0 - p.z, 0, p.z - z1)) < far;
     }
   }
 
@@ -1647,10 +1675,10 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     // its Christmas lights go over with it
     const lights = litOf.get(i);
     if (lights?.[0].mesh) {
-      const m = lights[0].mesh;
-      m.setMatrixAt(lights[1], _m);
-      m.instanceMatrix.needsUpdate = true;
-      m.computeBoundingSphere();
+      lay(lights[0], lights[1], _m);
+      const g = lights[0].mesh.geometry;
+      g.attributes.position.needsUpdate = true;
+      g.computeBoundingSphere();
     }
     // only the cell drawing it at its level now (a level-2 tree is in the far cell, a hidden one in neither)
     if (lod[i] === 255) return;
@@ -1676,7 +1704,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
   function dispose() {
     seasonFields.delete(retint);
     group.removeFromParent();
-    for (const m of litMeshes) m.dispose();
+    for (const m of litMeshes) m.geometry.dispose(); // (each square's lights its own)
     for (const mesh of instanced) {
       dropBuffers([mesh.instanceMatrix, mesh.geometry.attributes.aTreeData, mesh.geometry.attributes.aTreeKind].filter(Boolean));
       for (const type of types) { const k = type.meshes.indexOf(mesh); if (k >= 0) type.meshes.splice(k, 1); }

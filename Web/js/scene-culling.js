@@ -273,6 +273,12 @@ function setupSceneCulling(scene, roots, shadow = null) {
   };
   for (const root of roots) {
     root.traverse((o) => {
+      // what fades out altogether beyond a distance from its own square (the wires, utility-poles.js): drawn only nearer
+      const gone = o.userData.goneBeyond;
+      if (gone) {
+        culled.push({ box: gone.box, near: gone.distance ** 2, mesh: o });
+        return;
+      }
       if (!isStaticMesh(o)) return;
       // (ground and houses streamed near the player are shown and hidden by their own streaming: houses.js, terrain.js)
       if (!o.isInstancedMesh) {

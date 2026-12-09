@@ -1,0 +1,59 @@
+{
+ "mode": "jitless",
+ "tier": "full",
+ "loadSeconds": 156.821,
+ "info": {
+  "canvas": [
+   1920,
+   993
+  ],
+  "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Max, Unspecified Version)",
+  "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+  "wasm": "undefined"
+ },
+ "heapMB": 2494,
+ "results": [
+  {
+   "name": "idle (as loaded)",
+   "frames": 360,
+   "meanMs": 83.52,
+   "medianMs": 83,
+   "p95Ms": 88.8,
+   "p99Ms": 101.1,
+   "maxMs": 106.2,
+   "fps": 12,
+   "frameLines": [
+    "[10.02 s] [frame] ms a frame: player & traffic 13.9, highway 3.7, trains & parked 1.7, animals 0.3, misc 0.0, blocks 0.0, street details 0.1, light, map, weather, sound 0.9, culling 1.8, render 73.6; logic 22.4, render 73.6, GPU n/a; 1729 draws, 9.26M triangles; slowest 2176 (player & traffic 126, highway 58, trains & parked 249, animals 20, street details 4, light, map, weather, sound 153, render 1563)",
+    "[20.02 s] [frame] ms a frame: player & traffic 10.9, highway 3.4, trains & parked 0.4, animals 0.2, misc 0.0, blocks 0.0, street details 0.1, light, map, weather, sound 0.2, culling 1.8, render 65.7; logic 17.0, render 65.7, GPU n/a; 1694 draws, 8.97M triangles; slowest 89 (player & traffic 12, highway 3, culling 3, render 69)"
+   ]
+  },
+  {
+   "name": "driving",
+   "frames": 256,
+   "meanMs": 117.47,
+   "medianMs": 107.7,
+   "p95Ms": 206,
+   "p99Ms": 242.7,
+   "maxMs": 490.2,
+   "fps": 8.5,
+   "frameLines": [
+    "[40.07 s] [frame] ms a frame: player & traffic 10.3, highway 3.5, trains & parked 3.6, animals 0.2, misc 0.0, blocks 0.1, street details 2.5, light, map, weather, sound 7.0, culling 4.9, render 75.2; logic 32.1, render 75.2, GPU n/a; 1759 draws, 9.36M triangles; slowest 241 (player & traffic 10, highway 3, street details 6, light, map, weather, sound 13, culling 123, render 86)"
+   ]
+  },
+  {
+   "name": "flying",
+   "frames": 394,
+   "meanMs": 76.21,
+   "medianMs": 71.3,
+   "p95Ms": 121.4,
+   "p99Ms": 154.2,
+   "maxMs": 182,
+   "fps": 13.1,
+   "frameLines": [
+    "[60.16 s] [frame] ms a frame: player & traffic 7.6, highway 3.2, trains & parked 0.4, animals 0.1, misc 0.0, blocks 0.0, street details 0.2, light, map, weather, sound 2.9, culling 1.7, render 37.0; logic 16.1, render 37.0, GPU n/a; 911 draws, 5.38M triangles; slowest 80 (player & traffic 6, highway 4, light, map, weather, sound 6, culling 3, render 61)",
+    "[70.19 s] [frame] ms a frame: player & traffic 7.6, highway 3.8, trains & parked 1.0, animals 0.1, misc 0.0, blocks 0.0, street details 2.4, light, map, weather, sound 3.9, culling 3.4, render 42.2; logic 22.2, render 42.2, GPU n/a; 973 draws, 6.56M triangles; slowest 186 (player & traffic 7, highway 4, street details 3, light, map, weather, sound 129, render 42)"
+   ]
+  }
+ ],
+ "errors": []
+}

@@ -56,6 +56,7 @@ import { createWallDebris } from './wall-debris.js';
 import { createLooseCargo } from './car-cargo.js';
 import { CityMapSystem } from './city-map.js';
 import { setupSceneCulling, updateSceneCulling, cullAlso, showShadowStandIns } from './scene-culling.js';
+import { installNodeFrameIds } from './node-frame-ids.js';
 import { loadTerrain, setPools, setOnTerrain, groundHeight, waterLevel, riverDepth, streamGround, updateGroundStreaming, putStreamedGround, streamNear, groundStreamCenter } from './terrain.js';
 import { loadYardData, allYards, squareYards } from './yards.js';
 import { LIFT } from './ground-lifts.js';
@@ -233,6 +234,7 @@ async function initApp() {
   renderer.onDeviceLost = (info) => { renderer._isDeviceLost = true; graphicsGone(info?.message || 'no reason given'); };
   if (renderer._isDeviceLost) graphicsGone('lost before this change');
   useRenderer(renderer);
+  installNodeFrameIds(renderer);
   // once a page: which GPU WebGL draws with and how fast its JavaScript runs (gpu-probe.js)
   probe(renderer);
   const gpuTime = gpuTimer(renderer);
@@ -251,6 +253,17 @@ async function initApp() {
       return ownShadowNodes(shape);
     };
     renderer._getShadowNodes.shapeOnly = true;
+  }
+  // An instanced mesh with none of its places in use (a splash, the rigs not towing, the far ducks while none are far)
+  // is a draw of nothing, in the view and both shadow cascades: about 70 a frame. Not drawn (three's own culling hook;
+  // a render bundle's objects are left to it, recorded once for whatever they hold later)
+  const drawing = renderer.drawingPipeline;
+  if (drawing?.isCulled && !drawing.isCulled.skipsEmpty) {
+    const culled = drawing.isCulled;
+    drawing.isCulled = function (object, camera) {
+      return (object.isInstancedMesh && object.count === 0 && !(this._bundleDepth > 0)) || culled.call(this, object, camera);
+    };
+    drawing.isCulled.skipsEmpty = true;
   }
   if (QUALITY.streetLights) renderer.lighting = new ClusteredLighting(256, 32, 28, 48);
 

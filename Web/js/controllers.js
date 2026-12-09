@@ -42,6 +42,7 @@ import { HEADLIGHTS, createVehicleHeadlight, placeVehicleHeadlight } from './veh
 import { SPECIALS, SPECIAL_HANDLING, SPECIAL_REVERSE, createSpecialEntity, stepSpecial, liftAction, liftStep, reseatLift, bladeShove, specialsToPrepare } from './special-vehicles.js';
 import { bryantParkLawn } from './landmarks.js';
 import { b2bTop } from './b2b-trail.js';
+import { islandTop } from './roundabouts.js';
 import { groundHeight, groundTilt, nearestWater, riverDepth, riverFlow, stadiumGround, waterLevel, footbridgeTop, riverbedHeight, deckTop } from './terrain.js';
 import { WATER_RIPPLES, waterDisturb } from './tsl-materials.js';
 import { cascadeCurrent, cascadeDepth, cascadeWaveLift, inCascades, onWeirRocks, pondDraw } from './cascades.js';
@@ -359,6 +360,8 @@ function driveSpeed(speed, throttle, dt, drive) {
 // Walking surface for the player's pedestrian (its rig samples it around its feet)
 // the speed (m/s, ~40 km/h) above which a car taking a speed hump leaves the ground (speed-humps.js)
 const HUMP_LAUNCH = 11;
+// the closing speed (m/s, about 18 mph) at which a car that hits a roundabout's island flies over it (roundabouts.js)
+const ISLAND_LAUNCH = 8;
 // (and on a roof they came down on: personFloor)
 const personGround = (controllers, x, z) => controllers.personFloor(x, z);
 // (head-on, m/s: about 17 mph; glancing off something, mostly along it, never throws)
@@ -2450,6 +2453,8 @@ class ThirdPersonControllerManager {
     // Lamp: up on the Border to Border Trail's surface, as on a sidewalk (b2b-trail.js b2bTop: its top where it's laid,
     // easing to the ground just past its edges), not sunk into it
     if (mode !== 'kayak') ground = Math.max(ground, b2bTop(x, z));
+    // on a roundabout's island, flown onto (roundabouts.js islandTop)
+    if (mode !== 'kayak') ground = Math.max(ground, islandTop(x, z));
     // on wheels, the bleachers are one slope up from their front row, driven up and flown off (bleachers.js ramp)
     if (mode !== 'person' && mode !== 'kayak' && this.bleachers) ground = Math.max(ground, this.bleachers.ramp(x, z));
     // up a parking structure: the deck or ramp under them, the highest within a step of where they are now (their
@@ -2742,6 +2747,8 @@ class ThirdPersonControllerManager {
       if (c.stepOn && c.stepOn(pos.x, pos.z, pos.y, this.activeMode, 0.6 + 0.055 * (carEntity
         ? Math.hypot(sinH * carEntity.speed + (carEntity.vx || 0), cosH * carEntity.speed + (carEntity.vz || 0))
         : Math.abs(entity?.speed || 0)))) continue;
+      // a roundabout's island is no wall to a car flying over it, nor to one that landed on it and drives off (roundabouts.js)
+      if (carEntity && c.jump && (carEntity.airborne || Math.hypot(pos.x - c.jump.x, pos.z - c.jump.z) < c.jump.r)) continue;
       // a roof the car came down on is its ground (carRoof), not a wall; so is one the player on foot came down on
       // (personRoof)
       if (carEntity && this._carStanding?.has(c)) continue;
@@ -2777,6 +2784,25 @@ class ThirdPersonControllerManager {
             carEntity.pitchVel = (carEntity.pitchVel || 0) + 0.8;
             carEntity.heaveVel = (carEntity.heaveVel || 0) + 0.5;
             log(`[crash] through a ${c.barrier} barrier at ${Math.round(closing * 2.237)} mph`);
+            continue;
+          }
+        }
+        // a roundabout's island hit hard: its curb is a ramp, and the car takes off over it
+        if (carEntity && c.jump) {
+          const vx = sinH * carEntity.speed + (carEntity.vx || 0), vz = cosH * carEntity.speed + (carEntity.vz || 0);
+          const closing = -(vx * nx + vz * nz);
+          if (closing > ISLAND_LAUNCH) {
+            const v = Math.hypot(vx, vz);
+            carEntity.airborne = true;
+            carEntity.vy = Math.min(9, 2.6 + (closing - ISLAND_LAUNCH) * 0.4);
+            pos.y += 0.25;
+            carEntity.flightTime = 0;
+            carEntity.speed *= 0.94;
+            carEntity.airPitch = (carEntity.groundPitch || 0) + Math.atan2(carEntity.vy, v) * 0.8 * Math.sign(carEntity.speed);
+            carEntity.airRoll = carEntity.groundRoll || 0;
+            rumble(0, 0.8, 1, 0.2);
+            this.onHump?.(pos.x, pos.z, 1);
+            log(`[roundabout] took off over the island at ${Math.round(closing * 2.237)} mph`);
             continue;
           }
         }

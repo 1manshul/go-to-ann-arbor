@@ -1,0 +1,67 @@
+{
+ "engine": "0.18.0",
+ "tier": "xbox",
+ "loadSeconds": 157.8,
+ "phases": [
+  {
+   "name": "idle (as loaded)",
+   "frames": 400,
+   "meanMs": 40.12,
+   "medianMs": 34.03,
+   "p95Ms": 76.94,
+   "maxMs": 618.3,
+   "glCallsPerFrame": 2627,
+   "drawsPerFrame": 402
+  },
+  {
+   "name": "driving",
+   "frames": 400,
+   "meanMs": 32.9,
+   "medianMs": 32.13,
+   "p95Ms": 40.43,
+   "maxMs": 47.2,
+   "glCallsPerFrame": 2693,
+   "drawsPerFrame": 411
+  },
+  {
+   "name": "flying",
+   "frames": 400,
+   "meanMs": 16.79,
+   "medianMs": 16.4,
+   "p95Ms": 19.93,
+   "maxMs": 23.5,
+   "glCallsPerFrame": 1465,
+   "drawsPerFrame": 237
+  }
+ ],
+ "missing": {
+  "fetch services2.arcgis.com": 2,
+  "indexedDB.open": 3,
+  "fetch api.open-meteo.com": 1,
+  "fetch archive-api.open-meteo.com": 1,
+  "image decode": 1,
+  "<audio>.play": 8,
+  "fetch api.weather.gov": 1,
+  "fetch services1.arcgis.com": 1,
+  "fetch api.waterdata.usgs.gov": 1
+ },
+ "frameLines": [
+  "[20.05 s] [frame] ms a frame: player & traffic 6.4, highway 0.5, trains & parked 0.1, animals 0.0, misc 0.0, blocks 0.0, street details 0.1, light, map, weather, sound 2.2, culling 1.0, render 21.1; logic 10.4, render 21.1, GPU n/a; 406 draws, 7.42M triangles; slowest 45 (player & traffic 8, light, map, weather, sound 10, render 26)",
+  "[30.08 s] [frame] ms a frame: player & traffic 6.6, highway 0.5, trains & parked 0.2, animals 0.0, misc 0.0, blocks 0.0, street details 0.1, light, map, weather, sound 2.2, culling 1.1, render 22.0; logic 10.6, render 22.0, GPU n/a; 410 draws, 7.42M triangles; slowest 47 (player & traffic 7, light, map, weather, sound 14, render 25)",
+  "[40.09 s] [frame] ms a frame: player & traffic 3.9, highway 0.5, trains & parked 0.2, animals 0.0, misc 0.0, blocks 0.0, street details 0.2, light, map, weather, sound 1.2, culling 1.0, render 17.9; logic 6.9, render 17.9, GPU n/a; 298 draws, 4.42M triangles; slowest 778 (player & traffic 12, trains & parked 34, street details 33, culling 69, render 628)"
+ ],
+ "errors": [
+  "unhandled rejection: TypeError: fetch: no network here (https://services2.arcgis.com/cenCPuKxOZuq6BCE/arcgis/rest/services/Downtown_Street_Closures_2026/FeatureServer/0/query?where=Type%3D%27Road%20Closure%27&outFields=OBJECTID,Street,ProjectName,DateRange,StartDate,EndDate,Map&outSR=4326&geometryPr",
+  "unhandled rejection: TypeError: fetch: no network here (https://services2.arcgis.com/cenCPuKxOZuq6BCE/arcgis/rest/services/Downtown_Street_Closures_2025/FeatureServer/0/query?where=Type%3D%27Road%20Closure%27&outFields=OBJECTID,Street,ProjectName,DateRange,StartDate,EndDate,Map&outSR=4326&geometryPr",
+  "unhandled rejection: TypeError: not a function     at <anonymous> (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/.claude/worktrees/xbox-native-c79606/Web/lamp-game.js:145:65)\n    at Promise (native)\n    at work (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/",
+  "[drape] a worker failed, its share cut here: not a function",
+  "unhandled rejection: TypeError: fetch: no network here (https://api.open-meteo.com/v1/forecast?latitude=42.2808&longitude=-83.743&hourly=snow_depth&start_date=2026-12-07&end_date=2026-12-08&timezone=America%2FDetroit)     at <anonymous> (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newy",
+  "unhandled rejection: TypeError: fetch: no network here (https://archive-api.open-meteo.com/v1/archive?latitude=42.2808&longitude=-83.743&hourly=snow_depth&start_date=2026-12-07&end_date=2026-12-08&timezone=America%2FDetroit)     at <anonymous> (/Users/matt/Library/Application Support/Lamp Nightly/Ap",
+  "unhandled rejection: Error: no media here     at play (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/.claude/worktrees/xbox-native-c79606/native/host/shim/env.js:112:74)\n    at webPlay (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/.claude/worktrees/xbox-nat",
+  "unhandled rejection: TypeError: fetch: no network here (https://api.weather.gov/stations/KARB/observations/latest)     at <anonymous> (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/.claude/worktrees/xbox-native-c79606/native/host/shim/env.js:276:161)\n    at call (native)\n    at ",
+  "unhandled rejection: TypeError: fetch: no network here (https://services1.arcgis.com/FNjlrOFR0aGJ71Tg/ArcGIS/rest/services/Tribar_Release_Surface_Water_PFAS_Sampling_Results/FeatureServer/0/query?where=1%3D1&outFields=WaterbodyName,Description,Date,PFOS_ngL,Latitude,Longitude&f=json)     at <anonymo",
+  "unhandled rejection: TypeError: fetch: no network here (https://api.waterdata.usgs.gov/ogcapi/v1/collections/latest-continuous/items?monitoring_location_id=USGS-04174500&parameter_code=00060&f=json)     at <anonymous> (/Users/matt/Library/Application Support/Lamp Nightly/Apps/newyork3/.claude/worktr",
+  "[radio] WCBN would not play in the browser: Error"
+ ],
+ "heapMB": 1949
+}

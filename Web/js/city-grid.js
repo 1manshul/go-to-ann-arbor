@@ -1856,6 +1856,8 @@ function buildCityGrid(scene, yards = null) {
   mergeInto(slabGeos, sidewalkMat);
   // the lots' blacktop, weathered gray as the streets' (tsl-materials.js createRoadSurfaceMaterial's light end)
   mergeInto(blockLotGeos, new THREE.MeshStandardNodeMaterial({ color: 0x67676a, roughness: 0.93 }));
+  // (the pieces let go once merged: what the city keeps from here closes over these lists, and kept them all)
+  curbGeos.length = slabGeos.length = blockLotGeos.length = 0;
 
   const rectSlabs = blockSidewalks.filter((s) => !s.cover);
   const swInstanced = new THREE.InstancedMesh(unitBox, sidewalkMat, rectSlabs.length);

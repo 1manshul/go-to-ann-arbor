@@ -127,6 +127,8 @@ export function releaseUploaded(renderer) {
       data = backend.data.get(a);
       if (!data || (data.buffer === undefined && data.bufferGPU === undefined)) continue;
     }
+    // (one written over and handed back, handBack: not until the renderer has sent the new numbers up)
+    if (renderer._attributes?.data?.get(a)?.version < a.version) continue;
     pending.delete(a);
     const n = a.array.byteLength;
     freed.set(a, n);
@@ -140,6 +142,14 @@ export function releaseUploaded(renderer) {
 
 export function freedBytes(a) { return freed.get(a) || 0; }
 export function gpuOnlyStats() { return { freedMB: freedTotal / 1048576, waiting: pending.size }; }
+
+// One buffer written over after it was let go (a whole new array, needsUpdate set: a knocked-over tree's lights,
+// trees.js), let go again once the renderer has sent it up
+export function handBack(a) {
+  freedTotal -= freed.get(a) || 0;
+  freed.delete(a);
+  pending.set(a, { rounds: 0, index: false });
+}
 
 // A streamed part's own buffers given back to the GPU when it's let go, leaving what it shares with others (trees.js)
 let renderer = null;

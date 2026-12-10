@@ -10,7 +10,7 @@ import { onSeason } from './seasons.js';
 import { festive, lightStringMaterial, LightStrings, windRound } from './holidays.js';
 import { groundHeight } from './terrain.js';
 import { polygonBoxOverlaps } from './building-collision.js';
-import { dropBuffers } from './gpu-only.js';
+import { dropBuffers, gpuOnly, handBack } from './gpu-only.js';
 
 // Seeded street and park trees with three geometry levels, regrouped by spatial cell as the camera moves.
 // Bark tubes and leaf cards share a material; atlas mipmaps preserve leaf coverage at a distance.
@@ -1615,9 +1615,11 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
 
   // the Christmas lights on some of them, shown near the camera: a square's lit trees one draw, each tree's lights
   // laid where it stands (and moved there again when it's knocked over: lay)
+  // (Lamp: the square's positions kept on the GPU only, gpu-only.js: a knock lays all its trees' lights again, each
+  // where it stands now, into a new array that's sent up and let go in turn)
   const _lay = new THREE.Vector3();
-  function lay(l, k, matrix) {
-    const { shape, at } = l.trees[k], src = shape.attributes.position.array, dst = l.mesh.geometry.attributes.position.array;
+  function lay(l, k, matrix, dst) {
+    const { shape, at } = l.trees[k], src = shape.attributes.position.array;
     for (let v = 0; v < src.length; v += 3) _lay.fromArray(src, v).applyMatrix4(matrix).toArray(dst, at + v);
   }
   for (const l of lit.values()) {
@@ -1635,11 +1637,11 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
     geo.setAttribute('bulb', new THREE.BufferAttribute(bulb, 3));
     geo.setIndex(new THREE.BufferAttribute(index, 1));
-    geo.userData.keepArrays = true; // rewritten when a lit tree is knocked over (gpu-only.js)
     const m = new THREE.Mesh(geo, lightStringMaterial());
     l.mesh = m;
-    l.trees.forEach((t, k) => lay(l, k, t.matrix));
+    l.trees.forEach((t, k) => lay(l, k, t.matrix, position));
     geo.computeBoundingSphere();
+    gpuOnly(m);
     m.name = 'TreeLights';
     m.visible = false;
     m.userData.litBox = [l.x0, l.x1, l.z0, l.z1];
@@ -1679,10 +1681,13 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     // its Christmas lights go over with it
     const lights = litOf.get(i);
     if (lights?.[0].mesh) {
-      lay(lights[0], lights[1], _m);
-      const g = lights[0].mesh.geometry;
-      g.attributes.position.needsUpdate = true;
-      g.computeBoundingSphere();
+      const [l, k] = lights, a = l.mesh.geometry.attributes.position, dst = new Float32Array(a.count * 3);
+      l.trees[k].now = _m.clone();
+      l.trees.forEach((t, j) => lay(l, j, t.now || t.matrix, dst));
+      a.array = dst;
+      a.needsUpdate = true;
+      l.mesh.geometry.computeBoundingSphere();
+      handBack(a);
     }
     // only the cell drawing it at its level now (a level-2 tree is in the far cell, a hidden one in neither)
     if (lod[i] === 255) return;

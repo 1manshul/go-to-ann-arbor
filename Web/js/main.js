@@ -181,6 +181,7 @@ async function initApp() {
   // Lamp: a start with the renderer kept (see the top of this file) shows no loading screen and doesn't wait for it
   let warmStart = false;
   let paintedAt = -Infinity;
+  const LAST_STAGE = 'Preparing shadows and the first frame...';
   async function showLoadingStage(message) {
     if (loadingStatus) loadingStatus.textContent = message;
     if (loadingTrack) loadingTrack.classList.add('is-indeterminate');
@@ -188,7 +189,9 @@ async function initApp() {
     // (on a phone, a quarter second idle first: Safari's engine collects what the stage before let go only when the page
     // is idle that long, and without it the start's leftovers pile up to a peak the phone stops the page at: about
     // 2.8 GB to 2.45 GB at its worst, with the road markings cut a batch at a time (terrain.js), for three seconds more)
-    if (TIER.name === 'phone') await new Promise((resolve) => setTimeout(resolve, 250));
+    // (and a second and a half before the last stage, with the city built: what the whole build let go is collected then,
+    // not left in the page as it plays, about 110 MB on average there, and no start left holding 1.9 GB)
+    if (TIER.name === 'phone') await new Promise((resolve) => setTimeout(resolve, message === LAST_STAGE ? 1500 : 250));
     // (a frame waited for only when the last label has been up a while: each wait is a frame and a timer, and a
     // label shown for less than that isn't read)
     if (performance.now() - paintedAt < 150) return;
@@ -385,7 +388,7 @@ async function initApp() {
   // the bike racks round town with bicycles locked to them, and the e-bike docks by the Diag, to borrow from (bike-racks.js)
   const racksPart = await live.keep('bikeRacks', () => cityPart((g) => buildBikeRacks(g), { cull: setupSceneCulling }), { inputs: [heights], from: ['js/bike-racks.js', 'data/bike-racks.json'] });
   // the town's outdoor swimming pools, to swim in, and to sink a car in (pools.js); their water is the river's kind
-  const poolsPart = await live.keep('pools', () => cityPart((g) => buildPools(g), { cull: setupSceneCulling }), { inputs: [heights], from: ['js/pools.js', 'data/pools.json'] });
+  const poolsPart = await live.keep('pools', () => cityPart((g) => buildPools(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/pools.js', 'data/pools.json'] });
   setPools(poolsPart.made);
   // the tables and chairs out on the patios and the sidewalks in front of the cafes, restaurants and bars (outdoor-seating.js)
   const seatingPart = await live.keep('outdoorSeating', () => cityPart((g) => buildOutdoorSeating(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/outdoor-seating.js', 'data/outdoor-seating.json'] });
@@ -3327,7 +3330,7 @@ async function initApp() {
   // Lamp's preview plays out of sight, frame by frame, with no screen to wait for: the warm-up frame compiles there.
   if (!window.lampPreview && !warmStart) await precompileShaders();
   markInit('compile');
-  await showLoadingStage('Preparing shadows and the first frame...');
+  await showLoadingStage(LAST_STAGE);
 
   // 6. The frame, which Lamp's runtime calls about 60 times a second (and its preview at exactly 1/60 s)
   // (the game's clock goes on from where it was when the code runs again for a change: traffic and what it keeps —

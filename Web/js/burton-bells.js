@@ -1,5 +1,6 @@
 import { log } from '../lamp-game.js';
 import { gameTime } from './game-clock.js';
+import { making, finish, makeAhead } from './audio-synthesis.js';
 
 // Lamp: Burton Memorial Tower's bells (the Charles Baird Carillon). As U-M's School of Music says, the Westminster
 // Quarters play daily on five of its heaviest bells each quarter hour from 9:15 a.m. to 9 p.m., in E-flat, and the 12-ton
@@ -35,7 +36,7 @@ function randomSource(seed) {
 // under, the prime, the minor-third tierce that gives a bell its plaintive sound, the quint, the nominal an octave over,
 // and the brighter upper partials that die first. The hum and prime are split doublets a fraction of a hertz apart, so
 // they beat slowly as a big bell's do. A short clapper's knock starts it. Faded out over its last `tail` seconds.
-function bellBuffer(ctx, f, duration, partials, seed, tail) {
+function* bellMaking(ctx, f, duration, partials, seed, tail) {
   const random = randomSource(seed);
   const modes = [];
   for (const [ratio, level, decay, split] of partials) {
@@ -56,6 +57,7 @@ function bellBuffer(ctx, f, duration, partials, seed, tail) {
     if (left < tail) { const x = left / tail; v *= x * x * (3 - 2 * x); }
     out[i] = v;
     peak = Math.max(peak, Math.abs(v));
+    if ((i & 4095) === 4095) yield;
   }
   const scale = peak > 0 ? 0.6 / peak : 0;
   for (let i = 0; i < out.length; i++) out[i] *= scale;
@@ -63,24 +65,28 @@ function bellBuffer(ctx, f, duration, partials, seed, tail) {
 }
 
 // One quarter bell (made at the top note and played slower for the lower three, which then ring longer, as heavier
-// bells do) and the bourdon, which hums longest. About 1.5 MB in all, made on the first chime.
+// bells do) and the bourdon, which hums longest. About 1.5 MB in all, made ahead once there is sound (update).
 const made = new WeakMap();
-function bellBuffers(ctx) {
+function bellMakings(ctx) {
   let b = made.get(ctx);
   if (!b) {
     b = {
-      quarter: bellBuffer(ctx, QUARTER_NOTES[0], 5.5, [
+      quarter: making(bellMaking(ctx, QUARTER_NOTES[0], 5.5, [
         [0.5, 0.45, 5.5, 0.3], [1, 0.55, 3.4, 0.4], [1.19, 0.5, 2.6], [1.5, 0.2, 1.7], [2, 0.7, 1.9],
         [2.51, 0.22, 1.0], [2.66, 0.15, 0.85], [3.01, 0.12, 0.65], [4.07, 0.09, 0.4], [5.33, 0.05, 0.22], [6.7, 0.035, 0.13]
-      ], 53, 1.6),
-      bourdon: bellBuffer(ctx, BOURDON, 13, [
+      ], 53, 1.6)),
+      bourdon: making(bellMaking(ctx, BOURDON, 13, [
         [0.5, 0.6, 11, 0.12], [1, 0.6, 7, 0.18], [1.19, 0.5, 5.5], [1.5, 0.18, 3.5], [2, 0.65, 4],
         [2.51, 0.2, 2.2], [2.66, 0.14, 1.8], [3.01, 0.12, 1.3], [4.07, 0.08, 0.8], [5.33, 0.04, 0.45], [6.7, 0.03, 0.25]
-      ], 1936, 3.5)
+      ], 1936, 3.5))
     };
     made.set(ctx, b);
   }
   return b;
+}
+function bellBuffers(ctx) {
+  const b = bellMakings(ctx);
+  return { quarter: finish(b.quarter), bourdon: finish(b.bourdon) };
 }
 
 // The Westminster changes for `quarter` (0 the hour), then `strikes` strokes of the bourdon; returns an event voice
@@ -142,11 +148,11 @@ class BurtonBells {
   constructor() { this.last = null; this.warm = null; }
 
   update(audio) {
-    // the buffers made in an idle moment once there is sound, so the first chime costs no frame
+    // the buffers made a little at a time once there is sound, so the first chime costs no frame
     if (!this.warm && audio.context) {
       this.warm = audio.context;
-      const idle = globalThis.requestIdleCallback ? (f) => requestIdleCallback(f, { timeout: 5000 }) : (f) => setTimeout(f, 200);
-      idle(() => bellBuffers(this.warm));
+      const b = bellMakings(this.warm);
+      makeAhead([b.quarter, b.bourdon]);
     }
     const at = BELL_TOWER.at;
     const t = gameTime();

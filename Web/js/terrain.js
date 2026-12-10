@@ -9,7 +9,7 @@
 // vertex by vertex, and what stands on it (buildings, trees, lamps, benches) is lifted whole to the lowest ground
 // under it, so nothing leans or floats. What moves asks groundHeight each frame.
 
-import { gpuOnly, dropBuffers } from './gpu-only.js';
+import { gpuOnly, dropBuffers, byteAttribute } from './gpu-only.js';
 import { b2bMissingBridges, b2bCrossings, onB2BBridge } from './b2b-route.js';
 import * as THREE from 'three/webgpu';
 import { float, texture, uniform, vec2, positionLocal, positionWorld, cameraPosition, normalize, abs, max, min } from 'three/tsl';
@@ -1580,12 +1580,15 @@ function instanceInputs(mesh) {
 }
 
 // A mesh's geometry as a layer (ground-core.js): its triangles, every attribute but interleaved ones, in copies of its
-// own arrays (they go to a worker)
-function layerOfGeometry(geometry) {
+// own arrays (they go to a worker); `copy` false where the layer is only read and copied on (streamLayer's tiles), so
+// a big layer isn't held twice
+function layerOfGeometry(geometry, copy = true) {
   const g = geometry.index ? geometry.toNonIndexed() : geometry;
   const attrs = Object.keys(g.attributes).filter((n) => !g.attributes[n].isInterleavedBufferAttribute).map((n) => {
-    const a = g.attributes[n];
-    return { name: n, array: a.array.slice(0, a.count * a.itemSize), itemSize: a.itemSize, normalized: a.normalized };
+    const a = g.attributes[n], len = a.count * a.itemSize;
+    // (toNonIndexed's arrays are copies already, its own: only the geometry's own are copied again)
+    const array = g !== geometry && a.array.length === len ? a.array : copy ? a.array.slice(0, len) : a.array.subarray(0, len);
+    return { name: n, array, itemSize: a.itemSize, normalized: a.normalized };
   });
   return { count: g.attributes.position.count, attrs };
 }
@@ -1631,21 +1634,10 @@ function geometryOfLayer(layer) {
 }
 function packedAttribute(a) {
   const { name, array, itemSize } = a;
-  // plain loops: TypedArray.from with a callback is many times slower, on the main thread for every tile
-  if (array instanceof Float32Array && (name === 'normal' || name === 'color')) {
-    const n = array.length;
-    if (name === 'normal') {
-      const out = new Int8Array(n);
-      for (let i = 0; i < n; i++) { const v = array[i]; out[i] = Math.round((v < -1 ? -1 : v > 1 ? 1 : v) * 127); }
-      return new THREE.BufferAttribute(out, itemSize, true);
-    }
-    let unit = true;
-    for (let i = 0; i < n && unit; i++) { const v = array[i]; unit = v >= 0 && v <= 1; }
-    if (unit) {
-      const out = new Uint8Array(n);
-      for (let i = 0; i < n; i++) out[i] = Math.round(array[i] * 255);
-      return new THREE.BufferAttribute(out, itemSize, true);
-    }
+  // (normals and colors in bytes, four to a vertex: gpu-only.js byteAttribute)
+  if (name === 'normal' || name === 'color') {
+    const b = byteAttribute(name, { array, itemSize });
+    if (b) return b;
   }
   return new THREE.BufferAttribute(array, itemSize, a.normalized);
 }
@@ -1888,24 +1880,38 @@ async function drapeLayers(part, jobs) {
   for (const job of jobs) job.key = `${groundKey}.${job.instances ? 'i' : 'm'}${job.tolerance}.${fingerprint(job.inputs)}`;
   const saved = await readSaved(part, jobs.map((j) => j.key));
   const missing = jobs.filter((j, i) => !(j.tiles = saved[i]));
-  if (missing.length) {
-    for (const job of missing) job.layer = splitLong(job.make());
-    if (grid.core) {
-      // on the city's mesh the cut comes back indexed: a big layer is put in its tiles first and each tile cut
-      const parts = missing.map((j) => (j.instances || j.layer.count > 30000 ? tilesOfLayer(j.layer) : [j.layer]));
-      const cut = await cutOnCores(ground, parts.flatMap((list, i) => list.map((layer) => ({ layer, tolerance: missing[i].tolerance }))));
-      let at = 0;
-      missing.forEach((j, i) => { j.tiles = cut.slice(at, (at += parts[i].length)); j.layer = null; });
-    } else {
-      const cut = await cutOnCores(ground, missing);
-      missing.forEach((j, i) => {
-        j.tiles = j.instances || cut[i].count > 30000 ? tilesOfLayer(cut[i]) : [cut[i]];
-        j.layer = null;
-      });
-    }
-    writeSaved(part, jobs.map((j) => j.key), missing.map((j) => [j.key, j.tiles]));
+  // Where the ground streams (a phone, a light Mac), a part's layers are cut a few at a time, about CUT_BATCH vertices
+  // each: cut all at once, the road markings' 169 chunks held every copy the cut makes (unindexed, in pieces for the
+  // workers, back from them, put together, in tiles) at the same moment, the start's biggest peak by far
+  const batches = [[]];
+  let size = 0;
+  for (const job of missing) {
+    const n = job.obj?.geometry?.index?.count ?? job.obj?.geometry?.attributes.position.count ?? 0;
+    if (stream.radius && size && size + n > CUT_BATCH) { batches.push([]); size = 0; }
+    batches[batches.length - 1].push(job);
+    size += n;
   }
+  for (const batch of batches) if (batch.length) await cutLayers(part, batch, ground, jobs);
   return missing.length;
+}
+const CUT_BATCH = 200000;
+// Cuts these of a part's layers (`missing`) on several cores and saves them (with the keys of all its layers, `jobs`)
+async function cutLayers(part, missing, ground, jobs) {
+  for (const job of missing) job.layer = splitLong(job.make(false));
+  if (grid.core) {
+    // on the city's mesh the cut comes back indexed: a big layer is put in its tiles first and each tile cut
+    const parts = missing.map((j) => (j.instances || j.layer.count > 30000 ? tilesOfLayer(j.layer) : [j.layer]));
+    const cut = await cutOnCores(ground, parts.flatMap((list, i) => list.map((layer) => ({ layer, tolerance: missing[i].tolerance }))));
+    let at = 0;
+    missing.forEach((j, i) => { j.tiles = cut.slice(at, (at += parts[i].length)); j.layer = null; });
+  } else {
+    const cut = await cutOnCores(ground, missing);
+    missing.forEach((j, i) => {
+      j.tiles = j.instances || cut[i].count > 30000 ? tilesOfLayer(cut[i]) : [cut[i]];
+      j.layer = null;
+    });
+  }
+  writeSaved(part, jobs.map((j) => j.key), missing.map((j) => [j.key, j.tiles]));
 }
 
 
@@ -2026,7 +2032,7 @@ async function storeFlats(layer) {
 function streamLayer(part, job, groundKey) {
   const obj = job.obj;
   const key = `${groundKey}.${job.instances ? 'i' : 'm'}${job.tolerance}.${fingerprint(job.inputs)}`;
-  const flat = tilesOfLayer(splitLong(job.make()), STREAM_TILE, true);
+  const flat = tilesOfLayer(splitLong(job.make(false)), STREAM_TILE, true);
   const group = new THREE.Group();
   group.name = obj.name;
   const look = { material: obj.material, castShadow: obj.castShadow, receiveShadow: obj.receiveShadow, renderOrder: obj.renderOrder,
@@ -2101,7 +2107,7 @@ async function buildTiles(list, now = false) {
     try {
       const geo = await layer.make(k);
       if (!geo?.attributes.position?.count) return null;
-      return tilesOfLayer(splitLong(layerOfGeometry(geo)), STREAM_TILE, true).get(k) || null;
+      return tilesOfLayer(splitLong(layerOfGeometry(geo, false)), STREAM_TILE, true).get(k) || null;
     } catch (error) {
       log(`[stream] ${layer.group.name} ${k}: ${error?.message || error}`);
       stream.retryAt = performance.now() + 4000;
@@ -2135,7 +2141,7 @@ async function buildTiles(list, now = false) {
     mesh.layers.mask = look.mask;
     mesh.name = layer.group.name;
     mesh.userData.streamed = true;
-    gpuOnly(mesh);
+    gpuOnly(mesh, { bytes: TIER.name === 'phone' });
     layer.built.set(k, mesh);
     const put = () => {
       if (layer.built.get(k) !== mesh) return; // let go before it was put in
@@ -2267,7 +2273,7 @@ function setOnTerrain(root, tolerance = 0.16) {
         // (on the city's mesh every mesh is cut along its triangles, the markings too: an edge's cut interpolates them)
         const cut = obj.isMesh && !obj.geometry.attributes.side ? obj.userData.terrainTolerance ?? tolerance : 0;
         if (obj.isMesh) groundOrder(obj);
-        if (cut || (grid.core && obj.isMesh)) jobs.push({ obj, inputs: geometryInputs(obj.geometry), make: () => layerOfGeometry(obj.geometry), tolerance: cut });
+        if (cut || (grid.core && obj.isMesh)) jobs.push({ obj, inputs: geometryInputs(obj.geometry), make: (copy) => layerOfGeometry(obj.geometry, copy), tolerance: cut });
         else if (obj.isMesh) {
           const tiles = meshOnGround(obj, drapeGeometry(obj.geometry, 0));
           if (tiles) replace.push([obj, tiles]);

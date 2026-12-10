@@ -1,0 +1,35 @@
+{
+ "engine": "0.18.0",
+ "tier": "xbox",
+ "loadSeconds": 166.7,
+ "phases": [
+  {
+   "name": "as loaded",
+   "medianMs": 80.7,
+   "p95Ms": 316.8
+  },
+  {
+   "name": "driving",
+   "medianMs": 49.3,
+   "p95Ms": 69.9
+  }
+ ],
+ "missing": {
+  "fetch services2.arcgis.com": 2,
+  "indexedDB.open": 3,
+  "fetch api.open-meteo.com": 1,
+  "fetch archive-api.open-meteo.com": 1,
+  "image decode": 1,
+  "<audio>.play": 1,
+  "fetch api.weather.gov": 1,
+  "fetch services1.arcgis.com": 1,
+  "fetch api.waterdata.usgs.gov": 1
+ },
+ "gl": {
+  "calls": 459827,
+  "draws": 63960,
+  "placeholderUploads": 33,
+  "error": 0
+ },
+ "what": "QuickJS-ng 0.18 + browser shim + WebGL 2 on OpenGL 4.1 core (Apple M4 Max), 1920x1080, each frame ended with glFinish; gl counts are totals over the run"
+}

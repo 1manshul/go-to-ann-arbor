@@ -1,6 +1,7 @@
 // Lamp's game runtime first: in Lamp's preview it sets the clock and random numbers before anything reads them.
 import { game, hot, save, load, log, asset, input, onInput, label, glyph, pendingRestore, rumble, BUTTON, STICK, TRIGGER } from '../lamp-game.js';
 import { BIKE_OFF_DV, bikeOnCar } from './car-bikes.js';
+import { sunShadowPass } from './shadow-cadence.js';
 import * as THREE from 'three/webgpu';
 import { pass, mrt, output, normalView, positionView, metalness, roughness, vec2, vec3, smoothstep } from 'three/tsl';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -39,6 +40,7 @@ import { TouchControls } from './touch-controls.js';
 import { reportTriangles, showTriangles } from './triangle-report.js';
 import { reportMemory, memoryCheckpoint, MEASURE_MEMORY } from './memory-report.js';
 import { gpuOnly, releaseUploaded, useRenderer } from './gpu-only.js';
+import { multiRange, setMultiRangeRenderer } from './multi-range.js';
 import { TIER, XBOX, QUALITY_CHOOSABLE, qualityChoice, setQualityChoice } from './device-tier.js';
 import { FILLS, fillWindow, stageSize, RENDER_SCALE } from './stage.js';
 import { GolfPlay } from './golf-play.js';
@@ -56,6 +58,7 @@ import { createWallDebris } from './wall-debris.js';
 import { createLooseCargo } from './car-cargo.js';
 import { CityMapSystem } from './city-map.js';
 import { setupSceneCulling, updateSceneCulling, cullAlso, showShadowStandIns } from './scene-culling.js';
+import { installNodeFrameIds } from './node-frame-ids.js';
 import { loadTerrain, setPools, setOnTerrain, groundHeight, waterLevel, riverDepth, streamGround, updateGroundStreaming, putStreamedGround, streamNear, groundStreamCenter } from './terrain.js';
 import { loadYardData, allYards, squareYards } from './yards.js';
 import { LIFT } from './ground-lifts.js';
@@ -178,10 +181,17 @@ async function initApp() {
   // Lamp: a start with the renderer kept (see the top of this file) shows no loading screen and doesn't wait for it
   let warmStart = false;
   let paintedAt = -Infinity;
+  const LAST_STAGE = 'Preparing shadows and the first frame...';
   async function showLoadingStage(message) {
     if (loadingStatus) loadingStatus.textContent = message;
     if (loadingTrack) loadingTrack.classList.add('is-indeterminate');
     if (document.hidden || warmStart) return;
+    // (on a phone, a quarter second idle first: Safari's engine collects what the stage before let go only when the page
+    // is idle that long, and without it the start's leftovers pile up to a peak the phone stops the page at: about
+    // 2.8 GB to 2.45 GB at its worst, with the road markings cut a batch at a time (terrain.js), for three seconds more)
+    // (and a second and a half before the last stage, with the city built: what the whole build let go is collected then,
+    // not left in the page as it plays, about 110 MB on average there, and no start left holding 1.9 GB)
+    if (TIER.name === 'phone') await new Promise((resolve) => setTimeout(resolve, message === LAST_STAGE ? 1500 : 250));
     // (a frame waited for only when the last label has been up a while: each wait is a frame and a timer, and a
     // label shown for less than that isn't read)
     if (performance.now() - paintedAt < 150) return;
@@ -232,7 +242,8 @@ async function initApp() {
   // says so on screen.
   renderer.onDeviceLost = (info) => { renderer._isDeviceLost = true; graphicsGone(info?.message || 'no reason given'); };
   if (renderer._isDeviceLost) graphicsGone('lost before this change');
-  useRenderer(renderer);
+  useRenderer(renderer); setMultiRangeRenderer(renderer);
+  installNodeFrameIds(renderer);
   // once a page: which GPU WebGL draws with and how fast its JavaScript runs (gpu-probe.js)
   probe(renderer);
   const gpuTime = gpuTimer(renderer);
@@ -251,6 +262,17 @@ async function initApp() {
       return ownShadowNodes(shape);
     };
     renderer._getShadowNodes.shapeOnly = true;
+  }
+  // An instanced mesh with none of its places in use (a splash, the rigs not towing, the far ducks while none are far)
+  // is a draw of nothing, in the view and both shadow cascades: about 70 a frame. Not drawn (three's own culling hook;
+  // a render bundle's objects are left to it, recorded once for whatever they hold later)
+  const drawing = renderer.drawingPipeline;
+  if (drawing?.isCulled && !drawing.isCulled.skipsEmpty) {
+    const culled = drawing.isCulled;
+    drawing.isCulled = function (object, camera) {
+      return (object.isInstancedMesh && object.count === 0 && !(this._bundleDepth > 0)) || culled.call(this, object, camera);
+    };
+    drawing.isCulled.skipsEmpty = true;
   }
   if (QUALITY.streetLights) renderer.lighting = new ClusteredLighting(256, 32, 28, 48);
 
@@ -325,12 +347,18 @@ async function initApp() {
     // (scene-culling.js)
     const culled = cull ? cull(group, [group], QUALITY.shadows) : []; // no stand-ins without shadows
     // (on a phone, its triangles' shared corners shared first: gpu-only.js compactVertices)
+    // (its still meshes that share a material drawn as one, each still culled on its own: multi-range.js. Not on a
+    // phone, where memory is short: the merge holds a second copy of the part's vertices while it's made, and comes
+    // before the shared corners above could shrink them)
+    const merged = still && TIER.name !== 'phone' ? multiRange(group, renderer) : [];
     if (still) gpuOnly(group, { compact: TIER.name === 'phone' });
+    for (const m of merged) gpuOnly(m);
     return {
       group, made, culled,
       dispose() {
         group.removeFromParent();
         group.traverse((o) => { o.geometry?.dispose(); for (const m of [o.material].flat()) m?.dispose?.(); });
+        for (const m of merged) m.geometry.dispose();
       }
     };
   }
@@ -360,7 +388,7 @@ async function initApp() {
   // the bike racks round town with bicycles locked to them, and the e-bike docks by the Diag, to borrow from (bike-racks.js)
   const racksPart = await live.keep('bikeRacks', () => cityPart((g) => buildBikeRacks(g), { cull: setupSceneCulling }), { inputs: [heights], from: ['js/bike-racks.js', 'data/bike-racks.json'] });
   // the town's outdoor swimming pools, to swim in, and to sink a car in (pools.js); their water is the river's kind
-  const poolsPart = await live.keep('pools', () => cityPart((g) => buildPools(g), { cull: setupSceneCulling }), { inputs: [heights], from: ['js/pools.js', 'data/pools.json'] });
+  const poolsPart = await live.keep('pools', () => cityPart((g) => buildPools(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/pools.js', 'data/pools.json'] });
   setPools(poolsPart.made);
   // the tables and chairs out on the patios and the sidewalks in front of the cafes, restaurants and bars (outdoor-seating.js)
   const seatingPart = await live.keep('outdoorSeating', () => cityPart((g) => buildOutdoorSeating(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/outdoor-seating.js', 'data/outdoor-seating.json'] });
@@ -3145,7 +3173,7 @@ async function initApp() {
       // which must not be mid-step for two of them in the same microtask checkpoint
       await nextTask();
       try {
-        await renderer.compileAsync(object, cameraSystem.camera, scene);
+        await compileWhole(object, scene);
       } catch (e) {
         console.warn('[compile]', e); // the warm-up frame compiles it instead
       }
@@ -3197,11 +3225,14 @@ async function initApp() {
       const shadowsWere = renderer.shadowMap.enabled;
       if (unshadowed) renderer.shadowMap.enabled = false;
       let done;
-      try { done = renderer.compileAsync(object, cameraSystem.camera, scene); } catch (e) { console.warn('[compile]', e); }
+      try { done = compileWhole(object, scene); } catch (e) { console.warn('[compile]', e); }
       renderer.shadowMap.enabled = shadowsWere;
       renderer.setMRT(null);
       renderer.setRenderTarget(null);
+      let shadowDone;
+      if (!unshadowed) try { shadowDone = compileShadow(object); } catch (e) { console.warn('[compile]', e); }
       for (const o of wasCulled) o.frustumCulled = true;
+      await Promise.resolve(shadowDone).catch(() => {});
       await Promise.resolve(done).catch(() => {});
       if (detached) object.traverse((o) => o.geometry?.dispose());
       count++;
@@ -3218,8 +3249,31 @@ async function initApp() {
   // and at once after the camera has gone 150 m: a walk of the whole scene costs a frame a millisecond or more there)
   let warmScanAt = 3, warming = false, warmEvery = 2;
   const warmFrom = { x: Infinity, z: Infinity };
+  // An instanced mesh with none of its instances yet (skid marks, a hydrant's spray, the cargo a train hasn't loaded)
+  // is left out of a compile as out of a frame, its shader made on the frame its first instance shows (30-60 ms):
+  // each is given one for the moment compileAsync takes the scene's objects (at once, before it waits on the GPU)
+  const compileWhole = (object, target, camera = cameraSystem.camera) => {
+    const empty = [];
+    object.traverse((o) => { if (o.count === 0 && (o.isInstancedMesh || o.multiRange?.instanced)) { empty.push(o); o.count = 1; } });
+    try { return renderer.compileAsync(object, camera, target); } finally { for (const o of empty) o.count = 0; }
+  };
+  // and its shader in the sun's shadow map (each material's own there, its shape and any movement of its vertices;
+  // the warm-up frame makes those of what's in the scene at the start), as shadow-cadence.js last drew it
+  const compileShadow = (object) => {
+    const pass = sunShadowPass();
+    let casts = false;
+    object.traverse((o) => { casts ||= o.castShadow; });
+    if (!casts || !pass || !renderer.shadowMap.enabled) return;
+    const was = scene.overrideMaterial;
+    renderer.setRenderTarget(pass.target);
+    renderer.setMRT(null);
+    scene.overrideMaterial = pass.material;
+    try { return compileWhole(object, scene, pass.camera); } finally { scene.overrideMaterial = was; renderer.setRenderTarget(null); }
+  };
   const warmKey = (o) => `${[o.material].flat().map((m) => m.id).join(',')}|${Object.keys(o.geometry.attributes).sort().join(',')}|${o.geometry.index ? 'i' : 'p'}|${o.isInstancedMesh ? 'n' : ''}${o.isBatchedMesh ? 'b' : ''}${o.castShadow ? 's' : ''}${o.receiveShadow ? 'r' : ''}${o.instanceColor ? 'c' : ''}${o.morphTexture ? 'm' : ''}`;
   const warmDistance = (o, x, z) => {
+    // (one drawn wherever it is, never culled: skid marks, spray, leashes, their bounds wherever they were made)
+    if (!o.frustumCulled) return 0;
     const s = (o.isInstancedMesh && o.boundingSphere) || o.geometry.boundingSphere;
     if (!s) return 0;
     warmSphere.copy(s).applyMatrix4(o.matrixWorld);
@@ -3231,7 +3285,7 @@ async function initApp() {
     warmFrom.x = x; warmFrom.z = z;
     const queued = warmQueue.length;
     scene.traverse((o) => {
-      if (warmChecked.has(o) || !o.isMesh || !o.geometry?.attributes.position || o.userData.shadowProxy || !o.layers.test(cameraSystem.camera.layers)) return;
+      if (warmChecked.has(o) || !(o.isMesh || o.isLine || o.isPoints) || !o.geometry?.attributes.position || o.userData.shadowProxy || !o.layers.test(cameraSystem.camera.layers)) return;
       const key = o.userData.warmKey ??= warmKey(o);
       if (warmSeen.has(key)) { warmChecked.add(o); return; }
       if (warmDistance(o, x, z) > TIER.warmReach) return;
@@ -3259,10 +3313,13 @@ async function initApp() {
       renderer.setRenderTarget(scenePass.renderTarget);
       renderer.setMRT(sceneMRT);
       let done;
-      try { done = renderer.compileAsync(object, cameraSystem.camera, scene); } catch (e) { console.warn('[compile]', e); }
+      try { done = compileWhole(object, scene); } catch (e) { console.warn('[compile]', e); }
       renderer.setMRT(null);
       renderer.setRenderTarget(null);
+      let shadowDone;
+      try { shadowDone = compileShadow(object); } catch (e) { console.warn('[compile]', e); }
       object.visible = wasVisible; object.frustumCulled = wasCulled;
+      await Promise.resolve(shadowDone).catch(() => {});
       await Promise.resolve(done).catch(() => {});
       count++;
     }
@@ -3273,7 +3330,7 @@ async function initApp() {
   // Lamp's preview plays out of sight, frame by frame, with no screen to wait for: the warm-up frame compiles there.
   if (!window.lampPreview && !warmStart) await precompileShaders();
   markInit('compile');
-  await showLoadingStage('Preparing shadows and the first frame...');
+  await showLoadingStage(LAST_STAGE);
 
   // 6. The frame, which Lamp's runtime calls about 60 times a second (and its preview at exactly 1/60 s)
   // (the game's clock goes on from where it was when the code runs again for a change: traffic and what it keeps —

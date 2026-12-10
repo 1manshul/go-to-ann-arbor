@@ -11,9 +11,9 @@ import device from '../lamp-device.js';
 const TIERS = {
   // the ground and houses within 1.5 km built, the rest as the player comes near: built whole, the city's ground drew
   // ~14M triangles of hills out to the horizon every frame and held a Mac with any GPU near 30 frames a second
-  full: { name: 'full', stream: 1500, shadows: true, bloom: true, ao: true, antialias: true, scale: 1, traffic: 1, people: 1, farCut: 1, outskirts: true },
+  full: { name: 'full', stream: 1500, warmReach: 1900, shadows: true, bloom: true, ao: true, antialias: true, scale: 1, traffic: 1, people: 1, farCut: 1, outskirts: true },
   // the ground and houses within 950 m built, the rest as the player comes near
-  light: { name: 'light', stream: 950, shadows: true, bloom: true, ao: true, antialias: true, scale: 0.85, traffic: 0.75, people: 0.75, farCut: 0.75, outskirts: true },
+  light: { name: 'light', stream: 950, warmReach: 1250, shadows: true, bloom: true, ao: true, antialias: true, scale: 0.85, traffic: 0.75, people: 0.75, farCut: 0.75, outskirts: true },
   // the Xbox's lean city (below), held tighter still: iPhone Safari ends a page at well under 2 GB, and the whole of
   // 1 km built (and the ground cut within 10 cm) came to more than that once the drafted houses and bike routes came in.
   // Within 500 m, let go of 120 m beyond that (it crashed after a few minutes of driving keeping 300 m), the ground

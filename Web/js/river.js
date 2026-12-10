@@ -429,15 +429,18 @@ function buildBridges(group) {
   // merged in 250 m squares, so the fine parts (the railings above all) of the footbridges further off are hidden
   for (const [list, m, name, cull] of [[fb.planks, mat(0x94785a, 0.85), 'FootbridgePlanks', 1100], [fb.beams, mat(0x6e5640, 0.8), 'FootbridgeBeams', 600],
     [fb.rails, mat(0x33393c, 0.45, 0.6), 'FootbridgeRailings', 380], [fb.concrete, mat(0xa9a49b, 0.9), 'FootbridgeConcrete', 1500]]) {
-    const cells = new Map();
+    const cells = new Map(), c = new THREE.Vector3();
     for (const g of list) {
-      if (!g.boundingSphere) g.computeBoundingSphere();
-      const c = g.boundingSphere.center, key = Math.floor(c.x / 250) + ',' + Math.floor(c.z / 250);
+      const shape = g.place || g;
+      if (!shape.boundingSphere) shape.computeBoundingSphere();
+      c.copy(shape.boundingSphere.center);
+      if (g.place) c.applyMatrix4(g.matrix);
+      const key = Math.floor(c.x / 250) + ',' + Math.floor(c.z / 250);
       if (!cells.has(key)) cells.set(key, []);
-      cells.get(key).push(clean(g));
+      cells.get(key).push(g.place ? g : clean(g));
     }
     for (const parts of cells.values()) {
-      const geo = mergeGeometries(parts);
+      const geo = mergePlaced(parts);
       if (!geo) continue;
       const mesh = new THREE.Mesh(geo, m);
       mesh.name = name;
@@ -806,6 +809,35 @@ function streetBridge(d, P, T, out) {
   }
 }
 
+// The parts of one square as one geometry, positions and normals: each a geometry of its own (clean) or a place for a
+// shared one ({ place, matrix }), written moved into the merged arrays, with no copy of its own made first
+function mergePlaced(parts) {
+  let verts = 0, idx = 0;
+  for (const g of parts) { const shape = g.place || g; verts += shape.attributes.position.count; idx += shape.index.count; }
+  if (!verts) return null;
+  const pos = new Float32Array(verts * 3), nor = new Float32Array(verts * 3), index = verts > 65535 ? new Uint32Array(idx) : new Uint16Array(idx);
+  const v = new THREE.Vector3(), nm = new THREE.Matrix3();
+  let at = 0, ai = 0;
+  for (const g of parts) {
+    const shape = g.place || g, P = shape.attributes.position.array, N = shape.attributes.normal.array, I = shape.index.array, count = P.length / 3;
+    if (g.place) nm.getNormalMatrix(g.matrix);
+    for (let k = 0; k < count; k++) {
+      v.set(P[k * 3], P[k * 3 + 1], P[k * 3 + 2]);
+      if (g.place) v.applyMatrix4(g.matrix);
+      pos[(at + k) * 3] = v.x; pos[(at + k) * 3 + 1] = v.y; pos[(at + k) * 3 + 2] = v.z;
+      v.set(N[k * 3], N[k * 3 + 1], N[k * 3 + 2]);
+      if (g.place) v.applyMatrix3(nm).normalize();
+      nor[(at + k) * 3] = v.x; nor[(at + k) * 3 + 1] = v.y; nor[(at + k) * 3 + 2] = v.z;
+    }
+    for (let k = 0; k < I.length; k++) index[ai + k] = I[k] + at;
+    at += count; ai += I.length;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  geo.setIndex(new THREE.BufferAttribute(index, 1));
+  return geo;
+}
 // Every part merged alike: indexed, with positions and normals only
 function clean(g) {
   if (!g.index) g = mergeVerts(g);
@@ -837,7 +869,10 @@ function footbridge(d, out) {
   // a cross-section (points [o, y], closed) swept along samples i0..i1 with smooth normals, its ends capped
   const sweep = (prof, i0 = 0, i1 = n) => {
     const pos = [], idx = [], m = prof.length;
-    for (let i = i0; i <= i1; i++) for (const [o, y] of prof) pos.push(...at(i, o, y).toArray());
+    for (let i = i0; i <= i1; i++) {
+      const q = Q[i], l = Lf[i], u = U[i];
+      for (const [o, y] of prof) pos.push(q.x + l.x * o + u.x * y, q.y + l.y * o + u.y * y, q.z + l.z * o + u.z * y);
+    }
     for (let i = 0; i < i1 - i0; i++) for (let j = 0; j < m; j++) {
       const a = i * m + j, b = i * m + ((j + 1) % m), c = a + m, e = b + m;
       idx.push(a, c, b, b, c, e);
@@ -877,11 +912,16 @@ function footbridge(d, out) {
   // (on a phone, short of memory, boards twice as wide: half as many)
   const wide = TIER.name === 'phone' ? 2 : 1;
   const step = 0.155 * wide, count = Math.floor(len / step);
-  const plank = new THREE.BoxGeometry(hw * 2 - 0.04, 0.05, 0.14 * wide + 0.015 * (wide - 1), 1, 1, 1);
+  // (each a place for the one board's shape, not a copy of it: merged straight into its square's mesh, below)
+  const plank = clean(new THREE.BoxGeometry(hw * 2 - 0.04, 0.05, 0.14 * wide + 0.015 * (wide - 1), 1, 1, 1));
+  const T = new THREE.Matrix4(), R = new THREE.Matrix4();
   for (let k = 0; k < count; k++) {
     const s = (k + 0.5) * step, i = Math.min(n - 1, Math.floor((s / len) * n)), along = s - (i / n) * len;
-    const g = plank.clone().translate(0, -0.025 + ((k * 7919) % 5) * 0.002, 0).rotateY((((k * 104729) % 7) - 3) * 0.0015);
-    out.planks.push(put(g, i, 0, 0, along));
+    T.makeTranslation(0, -0.025 + ((k * 7919) % 5) * 0.002, 0);
+    R.makeRotationY((((k * 104729) % 7) - 3) * 0.0015);
+    const f = F[i], l = Lf[i], u = U[i], p = at(i, 0, 0).addScaledVector(f, along);
+    const m = new THREE.Matrix4().makeBasis(l.clone().negate(), u, f).setPosition(p).multiply(R).multiply(T);
+    out.planks.push({ place: plank, matrix: m });
   }
   // the beams under the deck, and the fascia boards along its edges
   for (const sgn of [1, -1]) {
@@ -911,11 +951,11 @@ function footbridge(d, out) {
     }
     // the balusters, every 11 cm (on a phone, short of memory, every 20 cm and three-sided: about 48 MB otherwise)
     const bstep = lean ? 0.2 : 0.11, bcount = Math.floor(len / bstep);
-    const baluster = new THREE.CylinderGeometry(lean ? 0.011 : 0.009, lean ? 0.011 : 0.009, H - 0.17, lean ? 3 : 6, 1, true).translate(0, (H - 0.17) / 2 + 0.165, 0);
+    const baluster = clean(new THREE.CylinderGeometry(lean ? 0.011 : 0.009, lean ? 0.011 : 0.009, H - 0.17, lean ? 3 : 6, 1, true).translate(0, (H - 0.17) / 2 + 0.165, 0));
     for (let k = 1; k < bcount; k++) {
       const s = k * bstep, i = Math.min(n - 1, Math.floor((s / len) * n)), along = s - (i / n) * len;
       const p = at(i, o, 0).addScaledVector(F[i], along);
-      out.rails.push(baluster.clone().translate(p.x, p.y, p.z));
+      out.rails.push({ place: baluster, matrix: new THREE.Matrix4().makeTranslation(p.x, p.y, p.z) });
     }
   }
 }

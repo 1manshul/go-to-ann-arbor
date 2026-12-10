@@ -74,6 +74,14 @@ function createHydrantSpray(scene) {
   const wetMat = new THREE.MeshStandardNodeMaterial({ color: 0x0f1418, roughness: 0.04, metalness: 0.1, transparent: true,
     opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const wetGeo = new THREE.CircleGeometry(1, 28).rotateX(-Math.PI / 2);
+  // a jet and a wet patch never shown, there from the start so their shaders are made ahead of the player (main.js
+  // warmAhead) and not on the frame a hydrant first breaks
+  for (const [geo, mat] of [[jetGeo, jetMat], [wetGeo, wetMat]]) {
+    const ahead = new THREE.Mesh(geo, mat);
+    ahead.visible = false;
+    ahead.frustumCulled = false;
+    group.add(ahead);
+  }
 
   const nextDrop = () => { const d = D[dropCursor]; dropCursor = (dropCursor + 1) % MAX_DROPS; return d; };
 

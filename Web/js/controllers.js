@@ -42,6 +42,7 @@ import { HEADLIGHTS, createVehicleHeadlight, placeVehicleHeadlight } from './veh
 import { SPECIALS, SPECIAL_HANDLING, SPECIAL_REVERSE, createSpecialEntity, stepSpecial, liftAction, liftStep, reseatLift, bladeShove, specialsToPrepare } from './special-vehicles.js';
 import { bryantParkLawn } from './landmarks.js';
 import { b2bTop } from './b2b-trail.js';
+import { islandTop, islandAt } from './roundabouts.js';
 import { groundHeight, groundTilt, nearestWater, riverDepth, riverFlow, stadiumGround, waterLevel, footbridgeTop, riverbedHeight, deckTop } from './terrain.js';
 import { WATER_RIPPLES, waterDisturb } from './tsl-materials.js';
 import { cascadeCurrent, cascadeDepth, cascadeWaveLift, inCascades, onWeirRocks, pondDraw } from './cascades.js';
@@ -359,6 +360,9 @@ function driveSpeed(speed, throttle, dt, drive) {
 // Walking surface for the player's pedestrian (its rig samples it around its feet)
 // the speed (m/s, ~40 km/h) above which a car taking a speed hump leaves the ground (speed-humps.js)
 const HUMP_LAUNCH = 11;
+// the closing speed (m/s, about 18 mph) at which a car that hits a roundabout's island mounts its curb, and flies off
+// the top of its dome (roundabouts.js)
+const ISLAND_LAUNCH = 8;
 // (and on a roof they came down on: personFloor)
 const personGround = (controllers, x, z) => controllers.personFloor(x, z);
 // (head-on, m/s: about 17 mph; glancing off something, mostly along it, never throws)
@@ -2450,6 +2454,8 @@ class ThirdPersonControllerManager {
     // Lamp: up on the Border to Border Trail's surface, as on a sidewalk (b2b-trail.js b2bTop: its top where it's laid,
     // easing to the ground just past its edges), not sunk into it
     if (mode !== 'kayak') ground = Math.max(ground, b2bTop(x, z));
+    // on a roundabout's island, flown onto (roundabouts.js islandTop)
+    if (mode !== 'kayak') ground = Math.max(ground, islandTop(x, z));
     // on wheels, the bleachers are one slope up from their front row, driven up and flown off (bleachers.js ramp)
     if (mode !== 'person' && mode !== 'kayak' && this.bleachers) ground = Math.max(ground, this.bleachers.ramp(x, z));
     // up a parking structure: the deck or ramp under them, the highest within a step of where they are now (their
@@ -2742,6 +2748,8 @@ class ThirdPersonControllerManager {
       if (c.stepOn && c.stepOn(pos.x, pos.z, pos.y, this.activeMode, 0.6 + 0.055 * (carEntity
         ? Math.hypot(sinH * carEntity.speed + (carEntity.vx || 0), cosH * carEntity.speed + (carEntity.vz || 0))
         : Math.abs(entity?.speed || 0)))) continue;
+      // a roundabout's island is no wall to a car flying over it, nor to one that landed on it and drives off (roundabouts.js)
+      if (carEntity && c.jump && (carEntity.airborne || Math.hypot(pos.x - c.jump.x, pos.z - c.jump.z) < c.jump.r)) continue;
       // a roof the car came down on is its ground (carRoof), not a wall; so is one the player on foot came down on
       // (personRoof)
       if (carEntity && this._carStanding?.has(c)) continue;
@@ -2777,6 +2785,21 @@ class ThirdPersonControllerManager {
             carEntity.pitchVel = (carEntity.pitchVel || 0) + 0.8;
             carEntity.heaveVel = (carEntity.heaveVel || 0) + 0.5;
             log(`[crash] through a ${c.barrier} barrier at ${Math.round(closing * 2.237)} mph`);
+            continue;
+          }
+        }
+        // a roundabout's island hit hard: up over its curb with a jolt, onto its dome (the launch is off its top: updateCar)
+        if (carEntity && c.jump) {
+          const vx = sinH * carEntity.speed + (carEntity.vx || 0), vz = cosH * carEntity.speed + (carEntity.vz || 0);
+          if (-(vx * nx + vz * nz) > ISLAND_LAUNCH) {
+            if (carEntity._mounting !== c) {
+              carEntity._mounting = c;
+              carEntity.heaveVel = (carEntity.heaveVel || 0) + 1.4;
+              carEntity.pitchVel = (carEntity.pitchVel || 0) - 1.6;
+              carEntity.speed *= 0.97;
+              rumble(0, 0.6, 0.8, 0.14);
+              this.onHump?.(pos.x, pos.z, 0.7);
+            }
             continue;
           }
         }
@@ -4311,6 +4334,29 @@ class ThirdPersonControllerManager {
           rumble(0, Math.min(1, 0.25 + s * 0.5), Math.min(1, 0.3 + s * 0.5), 0.12);
           this.onHump?.(hump.x, hump.z, s);
         }
+      }
+    }
+    // over the top of a roundabout's island taken fast (roundabouts.js): off its dome and into the air
+    const isle = !c.airborne && islandAt(c.position.x, c.position.z);
+    if (!isle) c._islandFlown = null;
+    if (c._mounting && Math.hypot(c.position.x - c._mounting.jump.x, c.position.z - c._mounting.jump.z) > c._mounting.jump.r + 6) c._mounting = null;
+    if (isle && c._islandFlown !== isle.x && Math.abs(c.speed) > ISLAND_LAUNCH) {
+      // (the nearest the car came to the middle this frame)
+      const ux = c.position.x - prevX, uz = c.position.z - prevZ, ul = ux * ux + uz * uz;
+      const t = ul > 1e-6 ? Math.max(0, Math.min(1, ((isle.x - prevX) * ux + (isle.z - prevZ) * uz) / ul)) : 1;
+      const mx = prevX + ux * t - isle.x, mz = prevZ + uz * t - isle.z;
+      if (mx * mx + mz * mz < Math.min(2.2, isle.curb * 0.35) ** 2 && t < 1) {
+        const v = Math.abs(c.speed);
+        c._islandFlown = isle.x;
+        c.airborne = true;
+        c.vy = Math.min(10, 3 + (v - ISLAND_LAUNCH) * 0.45);
+        c.position.y += 0.05;
+        c.flightTime = 0;
+        c.airPitch = (c.groundPitch || 0) + Math.atan2(c.vy, v) * 0.8 * Math.sign(c.speed);
+        c.airRoll = c.groundRoll || 0;
+        rumble(0, 0.8, 1, 0.2);
+        this.onHump?.(c.position.x, c.position.z, 1);
+        log(`[roundabout] flew off the island at ${Math.round(v * 2.237)} mph`);
       }
     }
     c.chassisPivot.position.y = c.heaveY;

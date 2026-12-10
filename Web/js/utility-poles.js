@@ -19,6 +19,7 @@ const END = 9; // no pole this close to a link's ends (the corners)
 const POLE_H = 10.5;
 const ARM_Y = 9.6;
 const CELL = 500; // the wires are cut into cells this size, for culling
+const WIRES_GONE = 260; // (m) where they've faded out altogether: past it, a cell of them isn't drawn (scene-culling.js)
 // where the wires are underground: the downtown core and central campus (x east, z south of Main & Liberty, m)
 const UNDERGROUND = [[-300, 700, -170, 300], [700, 1450, -250, 820], [-120, 420, 1250, 1900]];
 const underground = (x, z) => UNDERGROUND.some(([x0, x1, z0, z1]) => x > x0 && x < x1 && z > z0 && z < z1);
@@ -170,7 +171,7 @@ function buildUtilityPoles(group) {
   }
   const wireMat = new THREE.LineBasicNodeMaterial({ transparent: true, depthWrite: false });
   wireMat.colorNode = color(0x1d1e20);
-  wireMat.opacityNode = smoothstep(float(260), float(110), length(positionWorld.sub(cameraPosition))).mul(0.85);
+  wireMat.opacityNode = smoothstep(float(WIRES_GONE), float(110), length(positionWorld.sub(cameraPosition))).mul(0.85);
   const cellAttr = new Map();
   for (const [k, list] of cells) {
     const g = new THREE.BufferGeometry();
@@ -182,6 +183,10 @@ function buildUtilityPoles(group) {
     lines.name = 'UtilityWires';
     lines.userData.terrain = 'set';
     lines.userData.keepArrays = true; // rewritten when a pole comes down (gpu-only.js)
+    // (every point of them is at least as far as the square they're in, so beyond it they're all faded out; a span
+    // reaches into the next square, and one brought down by its pole falls a little way: room for both)
+    const b = g.boundingBox || (g.computeBoundingBox(), g.boundingBox);
+    lines.userData.goneBeyond = { distance: WIRES_GONE, box: [b.min.x - 15, b.max.x + 15, b.min.z - 15, b.max.z + 15] };
     group.add(lines);
     cellAttr.set(k, attr);
   }

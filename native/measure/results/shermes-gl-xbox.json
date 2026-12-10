@@ -1,0 +1,40 @@
+{
+ "engine": "Static Hermes, native code",
+ "tier": "xbox",
+ "loadSeconds": 62.2,
+ "phases": [
+  {
+   "name": "as loaded",
+   "medianMs": 37.5,
+   "p95Ms": 90.7
+  },
+  {
+   "name": "driving",
+   "medianMs": 21.3,
+   "p95Ms": 36.6
+  }
+ ],
+ "missing": {
+  "fetch services2.arcgis.com": 2,
+  "indexedDB.open": 3,
+  "fetch api.open-meteo.com": 1,
+  "fetch archive-api.open-meteo.com": 1,
+  "image decode": 1,
+  "<audio>.play": 1,
+  "fetch api.weather.gov": 1,
+  "fetch services1.arcgis.com": 1,
+  "fetch api.waterdata.usgs.gov": 1
+ },
+ "frameLines": [],
+ "errors": [
+  "[drape] a worker failed, its share cut here: undefined cannot be used as a constructor.",
+  "[radio] WCBN would not play in the browser: Error"
+ ],
+ "gl": {
+  "calls": 759485,
+  "draws": 110943,
+  "placeholderUploads": 37,
+  "error": 0
+ },
+ "heapMB": 699
+}

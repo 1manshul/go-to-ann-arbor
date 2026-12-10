@@ -1,0 +1,81 @@
+{
+ "engine": "V8 jitless (node)",
+ "tier": "xbox",
+ "loadSeconds": 130.382835834,
+ "phases": [
+  {
+   "name": "idle (as loaded)",
+   "frames": 400,
+   "meanMs": 50.55,
+   "medianMs": 25.21,
+   "p95Ms": 126.8,
+   "maxMs": 761.7,
+   "glCallsPerFrame": 3517,
+   "drawsPerFrame": 375
+  },
+  {
+   "name": "driving",
+   "frames": 400,
+   "meanMs": 25.66,
+   "medianMs": 24.64,
+   "p95Ms": 33.23,
+   "maxMs": 57.6,
+   "glCallsPerFrame": 2444,
+   "drawsPerFrame": 375
+  },
+  {
+   "name": "flying",
+   "frames": 400,
+   "meanMs": 15.93,
+   "medianMs": 15.6,
+   "p95Ms": 20.81,
+   "maxMs": 31.9,
+   "glCallsPerFrame": 1399,
+   "drawsPerFrame": 230
+  }
+ ],
+ "missing": {
+  "fetch services2.arcgis.com": 2,
+  "indexedDB.open": 3,
+  "fetch api.open-meteo.com": 1,
+  "fetch archive-api.open-meteo.com": 1,
+  "image decode": 1,
+  "<audio>.play": 7,
+  "fetch api.weather.gov": 1,
+  "fetch services1.arcgis.com": 1,
+  "fetch api.waterdata.usgs.gov": 1
+ },
+ "frameLines": [
+  "[20.04 s] [frame] ms a frame: player & traffic 7.7, highway 0.8, trains & parked 0.3, animals 0.0, misc 0.0, blocks 0.1, street details 0.2, light, map, weather, sound 5.4, culling 1.2, render 23.6; logic 15.7, render 23.6, GPU n/a; 375 draws, 7.28M triangles; slowest 761 (player & traffic 10, render 749)",
+  "[30.06 s] [frame] ms a frame: player & traffic 5.5, highway 0.7, trains & parked 0.2, animals 0.0, misc 0.0, blocks 0.0, street details 0.1, light, map, weather, sound 1.5, culling 1.2, render 16.3; logic 9.3, render 16.3, GPU n/a; 375 draws, 7.28M triangles; slowest 57 (player & traffic 20, light, map, weather, sound 15, render 20)",
+  "[40.06 s] [frame] ms a frame: player & traffic 2.6, highway 0.6, trains & parked 0.3, animals 0.0, misc 0.0, blocks 0.0, street details 0.2, light, map, weather, sound 0.5, culling 1.4, render 11.8; logic 5.6, render 11.8, GPU n/a; 236 draws, 2.90M triangles; slowest 833 (player & traffic 15, trains & parked 35, street details 100, culling 223, render 461)"
+ ],
+ "errors": [
+  "[0.00 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[compile] TypeError: Cannot destructure property 'useFrameBufferTarget' of 'this._precompilationState' as it is null.\n    at WebGPURenderer._finishPreCompile (file:///Users/matt/Library/Application%20Support/Lamp%20Nightly/Apps/newyork3/.claude/worktrees/xbox-native-c79606/Web/three/three.webgpu.js:",
+  "[0.02 s] [radio] WCBN would not play in the browser: Error",
+  "[5.02 s] [radio] WCBN would not play in the browser: Error",
+  "[10.03 s] [radio] WCBN would not play in the browser: Error",
+  "[15.03 s] [radio] WCBN would not play in the browser: Error",
+  "[20.04 s] [radio] WCBN would not play in the browser: Error",
+  "[25.07 s] [radio] WCBN would not play in the browser: Error",
+  "[30.08 s] [radio] WCBN would not play in the browser: Error",
+  "[30.87 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[30.92 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[31.07 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[31.18 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[31.32 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[31.43 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[31.52 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[31.62 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[31.73 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[31.82 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[31.92 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[32.01 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[32.11 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[32.21 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[32.29 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[32.39 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor",
+  "[32.49 s] [drape] a worker failed, its share cut here: browser.Worker is not a constructor"
+ ]
+}

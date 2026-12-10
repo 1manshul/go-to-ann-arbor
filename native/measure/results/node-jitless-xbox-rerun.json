@@ -1,0 +1,37 @@
+{
+ "engine": "V8 jitless (node)",
+ "tier": "xbox",
+ "loadSeconds": 127.8,
+ "phases": [
+  {
+   "name": "idle (as loaded)",
+   "frames": 400,
+   "meanMs": 25.37,
+   "medianMs": 23.15,
+   "p95Ms": 44.83,
+   "maxMs": 105.4,
+   "glCallsPerFrame": 2650,
+   "drawsPerFrame": 405
+  },
+  {
+   "name": "driving",
+   "frames": 400,
+   "meanMs": 20.39,
+   "medianMs": 19.56,
+   "p95Ms": 26.7,
+   "maxMs": 31.9,
+   "glCallsPerFrame": 2592,
+   "drawsPerFrame": 402
+  },
+  {
+   "name": "flying",
+   "frames": 400,
+   "meanMs": 13.33,
+   "medianMs": 12.91,
+   "p95Ms": 17.12,
+   "maxMs": 20.7,
+   "glCallsPerFrame": 1433,
+   "drawsPerFrame": 235
+  }
+ ]
+}

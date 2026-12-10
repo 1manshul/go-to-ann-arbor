@@ -1,5 +1,5 @@
 --- three/three.webgpu.js	2026-12-07 12:14:33
-+++ three-fork/three.webgpu.js	2026-12-08 23:57:23
++++ three-fork/three.webgpu.js	2026-12-09 16:46:37
 @@ -5883,6 +5883,8 @@
  		drawParams.instanceCount = instanceCount;
  
@@ -18,10 +18,11 @@
  		this.opaque.length = 0;
  		this.transparentDoublePass.length = 0;
  		this.transparent.length = 0;
-@@ -9380,6 +9384,16 @@
+@@ -9379,7 +9383,17 @@
+ 		// with a reversed depth buffer the projected z is inverted
  
  		if ( this.camera.reversedDepth === true ) z = - z;
- 
++
 +		// three-fork: a piece of a multi-range mesh adds its range to that mesh's one draw in this list
 +		const multiRange = object.multiRange;
 +
@@ -29,7 +30,7 @@
 +
 +			this.pushMultiRange( object, multiRange, groupOrder, z, clippingContext );
 +			return;
-+
+ 
 +		}
 +
  		const renderItem = this.getNextRenderItem( object, geometry, material, groupOrder, z, group, clippingContext );
@@ -97,7 +98,25 @@
  	unshift( object, geometry, material, groupOrder, z, group, clippingContext ) {
  
  		const renderItem = this.getNextRenderItem( object, geometry, material, groupOrder, z, group, clippingContext );
-@@ -26328,6 +26395,32 @@
+@@ -26210,7 +26277,17 @@
+ 			}
+ 
+ 			material = overrideMaterial;
++
++			// three-fork: compiled ahead (compileAsync), the pipeline is built later from the material as it is then, when
++			// the override material has its own nodes back: the build is given a copy holding this object's. (Never drawn
++			// with: the frame's own draw builds from the override material, to the same shader, made by then.)
++			if ( this._compilationPromises !== null ) {
+ 
++				material = overrideMaterial.clone();
++				material.isShadowPassMaterial = overrideMaterial.isShadowPassMaterial;
++
++			}
++
+ 		}
+ 
+ 		//
+@@ -26328,7 +26405,33 @@
  		//
  
  		if ( this._pipelines.isReady( renderObject ) ) {
@@ -117,7 +136,7 @@
 +					for ( let i = 0; i < group.count; i ++ ) {
 +
 +						const member = group.members[ i ];
-+
+ 
 +						this._attributes.update( member.instanceMatrix, AttributeType.VERTEX );
 +
 +						for ( const name of object.multiRangeInstanced ) this._attributes.update( member.geometry.attributes[ name ], AttributeType.VERTEX );
@@ -127,13 +146,15 @@
 +				}
 +
 +			}
- 
++
  			this.backend.draw( renderObject, this.info );
  
-@@ -36559,10 +36652,95 @@
+ 			if ( refreshType !== RenderObjectRefreshType.NONE ) this._nodes.updateAfter( renderObject );
+@@ -36558,11 +36661,193 @@
+ 	 * @param {number} vertexCount - The vertex count.
  	 * @param {number} instanceCount - The intance count.
  	 * @param {WebGLProgram} programGPU - The raw WebGL shader program.
- 	 */
++	 */
 +	/**
 +	 * three-fork: draws each instanced piece of a multi-range mesh in sight, with the merged mesh's program, geometry and
 +	 * bindings, pointing its instanced attributes at the piece's own buffers: one draw of three's for all the pieces, a
@@ -182,36 +203,133 @@
 +		const members = object._multiRangeMembers;
 +		const index = object.geometry.index;
 +		const count = index !== null ? index.count : object.geometry.attributes.position.count;
++		const indexGPU = index !== null ? this.get( index ).bufferGPU : null;
++		const attributes = renderObject.getAttributes();
++
++		// each piece keeps a vertex state of its own for this render object's layout (the merged mesh's attributes, its
++		// own instanced ones in their slots), made again only when one of its buffers is
 +
 +		for ( let m = 0, n = object._multiDrawCount; m < n; m ++ ) {
 +
 +			const member = members[ m ];
++			const vaos = member._multiRangeVAOs || ( member._multiRangeVAOs = new Map() );
++
++			let entry = vaos.get( slots );
++
++			const buffers = entry !== undefined ? entry.buffers : [];
++
++			let changed = entry === undefined || entry.indexGPU !== indexGPU;
 +
 +			for ( let s = 0; s < slots.length; s ++ ) {
 +
 +				const slot = slots[ s ];
++				const attribute = slot.matrix === true ? member.instanceMatrix : slot.color === true ? member.instanceColor : member.geometry.attributes[ slot.name ];
++				const bufferGPU = this.get( attribute ).bufferGPU;
 +
-+				if ( slot.matrix === true ) {
++				if ( buffers[ s ] !== bufferGPU ) {
 +
-+					gl.bindBuffer( gl.ARRAY_BUFFER, this.get( member.instanceMatrix ).bufferGPU );
-+					gl.vertexAttribPointer( slot.location, slot.size, gl.FLOAT, false, 64, slot.offset );
-+
-+				} else {
-+
-+					const attributeData = this.get( member.geometry.attributes[ slot.name ] );
-+
-+					gl.bindBuffer( gl.ARRAY_BUFFER, attributeData.bufferGPU );
-+					gl.vertexAttribPointer( slot.location, slot.size, attributeData.type, slot.normalized, 0, 0 );
++					buffers[ s ] = bufferGPU;
++					changed = true;
 +
 +				}
 +
 +			}
 +
++			if ( changed === true ) {
++
++				if ( entry !== undefined ) gl.deleteVertexArray( entry.vao );
++
++				entry = { vao: this._createMultiRangeVAO( attributes, slots, buffers, indexGPU ), buffers, indexGPU };
++				vaos.set( slots, entry );
++
++			}
++
++			this.state.setVertexState( entry.vao );
++
 +			renderer.renderInstances( 0, count, member.count );
 +
 +		}
 +
++	}
++
++	/**
++	 * three-fork: the vertex state of a piece of a multi-range mesh: the merged mesh's attributes, with the piece's own
++	 * buffers in its instanced slots.
++	 *
++	 * @private
++	 * @param {Array<BufferAttribute>} attributes - The render object's attributes.
++	 * @param {Array<Object>} slots - The instanced slots.
++	 * @param {Array<WebGLBuffer>} buffers - The piece's buffer for each slot.
++	 * @param {?WebGLBuffer} indexGPU - The index buffer.
++	 * @return {WebGLVertexArrayObject} The VAO.
+ 	 */
++	_createMultiRangeVAO( attributes, slots, buffers, indexGPU ) {
++
++		const { gl } = this;
++
++		const vaoGPU = gl.createVertexArray();
++
++		this.state.setVertexState( vaoGPU, indexGPU );
++
++		for ( let i = 0; i < attributes.length; i ++ ) {
++
++			const attribute = attributes[ i ];
++			const bufferAttribute = this.getBufferAttribute( attribute );
++			const attributeData = this.get( bufferAttribute );
++
++			let bufferGPU = attributeData.bufferGPU, stride = 0, offset = 0, type = attributeData.type, normalized = attribute.normalized;
++
++			if ( attribute.isInterleavedBufferAttribute === true ) {
++
++				const bufferStride = bufferAttribute.isInterleavedBuffer === true ? bufferAttribute.stride : bufferAttribute.itemSize;
++
++				stride = bufferStride * attributeData.bytesPerElement;
++				offset = attribute.offset * attributeData.bytesPerElement;
++
++			}
++
++			for ( let s = 0; s < slots.length; s ++ ) {
++
++				if ( slots[ s ].location !== i ) continue;
++
++				bufferGPU = buffers[ s ];
++
++				if ( slots[ s ].matrix === true ) {
++
++					type = gl.FLOAT; stride = 64; offset = slots[ s ].offset; normalized = false;
++
++				} else {
++
++					stride = 0; offset = 0;
++
++				}
++
++			}
++
++			gl.bindBuffer( gl.ARRAY_BUFFER, bufferGPU );
++			gl.enableVertexAttribArray( i );
++
++			if ( attributeData.isInteger ) {
++
++				gl.vertexAttribIPointer( i, attribute.itemSize, type, stride, offset );
++
++			} else {
++
++				gl.vertexAttribPointer( i, attribute.itemSize, type, normalized, stride, offset );
++
++			}
++
++			if ( bufferAttribute.isInstancedBufferAttribute === true || bufferAttribute.isInstancedInterleavedBuffer === true ) {
++
++				gl.vertexAttribDivisor( i, bufferAttribute.meshPerAttribute );
++
++			}
++
++		}
++
 +		gl.bindBuffer( gl.ARRAY_BUFFER, null );
++
++		return vaoGPU;
 +
 +	}
 +
@@ -219,15 +337,15 @@
  
 -		if ( object.isBatchedMesh ) {
 +		if ( object.isMultiRangeMesh === true ) { // three-fork
-+
-+			renderer.renderMultiDraw( object._multiDrawStarts, object._multiDrawCounts, object._multiDrawCount );
  
++			renderer.renderMultiDraw( object._multiDrawStarts, object._multiDrawCounts, object._multiDrawCount );
++
 +		} else if ( object.isBatchedMesh ) {
 +
  			if ( this.hasFeature( 'WEBGL_multi_draw' ) === false ) {
  
  				const { gl } = this;
-@@ -36715,6 +36893,13 @@
+@@ -36715,7 +37000,14 @@
  		} else {
  
  			renderer.index = 0;
@@ -235,9 +353,10 @@
 +		}
 +
 +		if ( object.isMultiRangeMesh === true && object.multiRangeInstanced !== undefined ) { // three-fork
-+
+ 
 +			this._drawMultiRangeInstances( renderObject, renderer );
 +			return;
- 
++
  		}
  
+ 		if ( renderObject.camera.isArrayCamera === true && renderObject.camera.cameras.length > 0 && renderObject.camera.isMultiViewCamera === false ) {

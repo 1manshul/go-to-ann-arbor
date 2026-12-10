@@ -26278,6 +26278,16 @@ class Renderer {
 
 			material = overrideMaterial;
 
+			// three-fork: compiled ahead (compileAsync), the pipeline is built later from the material as it is then, when
+			// the override material has its own nodes back: the build is given a copy holding this object's. (Never drawn
+			// with: the frame's own draw builds from the override material, to the same shader, made by then.)
+			if ( this._compilationPromises !== null ) {
+
+				material = overrideMaterial.clone();
+				material.isShadowPassMaterial = overrideMaterial.isShadowPassMaterial;
+
+			}
+
 		}
 
 		//
@@ -36700,36 +36710,133 @@ class WebGLBackend extends Backend {
 		const members = object._multiRangeMembers;
 		const index = object.geometry.index;
 		const count = index !== null ? index.count : object.geometry.attributes.position.count;
+		const indexGPU = index !== null ? this.get( index ).bufferGPU : null;
+		const attributes = renderObject.getAttributes();
+
+		// each piece keeps a vertex state of its own for this render object's layout (the merged mesh's attributes, its
+		// own instanced ones in their slots), made again only when one of its buffers is
 
 		for ( let m = 0, n = object._multiDrawCount; m < n; m ++ ) {
 
 			const member = members[ m ];
+			const vaos = member._multiRangeVAOs || ( member._multiRangeVAOs = new Map() );
+
+			let entry = vaos.get( slots );
+
+			const buffers = entry !== undefined ? entry.buffers : [];
+
+			let changed = entry === undefined || entry.indexGPU !== indexGPU;
 
 			for ( let s = 0; s < slots.length; s ++ ) {
 
 				const slot = slots[ s ];
+				const attribute = slot.matrix === true ? member.instanceMatrix : slot.color === true ? member.instanceColor : member.geometry.attributes[ slot.name ];
+				const bufferGPU = this.get( attribute ).bufferGPU;
 
-				if ( slot.matrix === true ) {
+				if ( buffers[ s ] !== bufferGPU ) {
 
-					gl.bindBuffer( gl.ARRAY_BUFFER, this.get( member.instanceMatrix ).bufferGPU );
-					gl.vertexAttribPointer( slot.location, slot.size, gl.FLOAT, false, 64, slot.offset );
-
-				} else {
-
-					const attributeData = this.get( member.geometry.attributes[ slot.name ] );
-
-					gl.bindBuffer( gl.ARRAY_BUFFER, attributeData.bufferGPU );
-					gl.vertexAttribPointer( slot.location, slot.size, attributeData.type, slot.normalized, 0, 0 );
+					buffers[ s ] = bufferGPU;
+					changed = true;
 
 				}
 
 			}
 
+			if ( changed === true ) {
+
+				if ( entry !== undefined ) gl.deleteVertexArray( entry.vao );
+
+				entry = { vao: this._createMultiRangeVAO( attributes, slots, buffers, indexGPU ), buffers, indexGPU };
+				vaos.set( slots, entry );
+
+			}
+
+			this.state.setVertexState( entry.vao );
+
 			renderer.renderInstances( 0, count, member.count );
 
 		}
 
+	}
+
+	/**
+	 * three-fork: the vertex state of a piece of a multi-range mesh: the merged mesh's attributes, with the piece's own
+	 * buffers in its instanced slots.
+	 *
+	 * @private
+	 * @param {Array<BufferAttribute>} attributes - The render object's attributes.
+	 * @param {Array<Object>} slots - The instanced slots.
+	 * @param {Array<WebGLBuffer>} buffers - The piece's buffer for each slot.
+	 * @param {?WebGLBuffer} indexGPU - The index buffer.
+	 * @return {WebGLVertexArrayObject} The VAO.
+	 */
+	_createMultiRangeVAO( attributes, slots, buffers, indexGPU ) {
+
+		const { gl } = this;
+
+		const vaoGPU = gl.createVertexArray();
+
+		this.state.setVertexState( vaoGPU, indexGPU );
+
+		for ( let i = 0; i < attributes.length; i ++ ) {
+
+			const attribute = attributes[ i ];
+			const bufferAttribute = this.getBufferAttribute( attribute );
+			const attributeData = this.get( bufferAttribute );
+
+			let bufferGPU = attributeData.bufferGPU, stride = 0, offset = 0, type = attributeData.type, normalized = attribute.normalized;
+
+			if ( attribute.isInterleavedBufferAttribute === true ) {
+
+				const bufferStride = bufferAttribute.isInterleavedBuffer === true ? bufferAttribute.stride : bufferAttribute.itemSize;
+
+				stride = bufferStride * attributeData.bytesPerElement;
+				offset = attribute.offset * attributeData.bytesPerElement;
+
+			}
+
+			for ( let s = 0; s < slots.length; s ++ ) {
+
+				if ( slots[ s ].location !== i ) continue;
+
+				bufferGPU = buffers[ s ];
+
+				if ( slots[ s ].matrix === true ) {
+
+					type = gl.FLOAT; stride = 64; offset = slots[ s ].offset; normalized = false;
+
+				} else {
+
+					stride = 0; offset = 0;
+
+				}
+
+			}
+
+			gl.bindBuffer( gl.ARRAY_BUFFER, bufferGPU );
+			gl.enableVertexAttribArray( i );
+
+			if ( attributeData.isInteger ) {
+
+				gl.vertexAttribIPointer( i, attribute.itemSize, type, stride, offset );
+
+			} else {
+
+				gl.vertexAttribPointer( i, attribute.itemSize, type, normalized, stride, offset );
+
+			}
+
+			if ( bufferAttribute.isInstancedBufferAttribute === true || bufferAttribute.isInstancedInterleavedBuffer === true ) {
+
+				gl.vertexAttribDivisor( i, bufferAttribute.meshPerAttribute );
+
+			}
+
+		}
+
 		gl.bindBuffer( gl.ARRAY_BUFFER, null );
+
+		return vaoGPU;
 
 	}
 

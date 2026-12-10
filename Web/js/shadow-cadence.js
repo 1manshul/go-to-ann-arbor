@@ -71,6 +71,11 @@ function covers(kept, now) {
   return now.z - now.far >= kept.z - kept.far - 1e-3 && now.z - now.near <= kept.z - kept.near + 1e-3;
 }
 
+// what the sun's shadow map was last drawn with (its material, standing in for every object's, its target and near
+// cascade's camera), for compiling an object's shadow shader ahead of the frame that first draws it (main.js warmQueued)
+let lastPass = null;
+export const sunShadowPass = () => lastPass;
+
 export function installShadowCadence() {
   const proto = SunShadowNode.prototype;
   if (proto.renderShadow.cadence) return;
@@ -78,6 +83,7 @@ export function installShadowCadence() {
   proto.renderShadow = function (frame) {
     const { shadow, shadowMap, light } = this;
     const { renderer, scene, camera } = frame;
+    if (lastPass?.material !== scene.overrideMaterial || lastPass.target !== shadowMap) lastPass = { material: scene.overrideMaterial, target: shadowMap, camera: shadow.getCamera?.(0) || shadow.camera };
     if (shadow.getViewportCount() !== 2 || !shadow._updateMatrix) return own.call(this, frame);
     const st = this._cadence || (this._cadence = { kept: null, skipped: true, size: 0, fresh: {} });
 

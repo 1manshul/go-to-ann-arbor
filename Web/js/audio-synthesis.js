@@ -1,3 +1,4 @@
+import { XBOX } from './device-tier.js';
 import { CAR_RATIOS, BUS_RATIOS, FAST_RATIOS, newGearState, shiftGear, engineRPM } from './gearbox.js';
 // Shared procedural audio and continuously running, mono vehicle voices. Spatial placement and overall mixing
 // belong to the caller; every source and processing node created by a voice is released by dispose().
@@ -40,7 +41,30 @@ function normalizeLoop(buffer, rms, ceiling = 0.9) {
 // `shape` (the fast cars' engines): the exhaust's ring (`resonance`, Hz) and how fast each pulse dies (`decay`, s), the
 // rpm of the high bank, and `bank`, each firing's loudness in turn round the cycle (a cross-plane V8's two banks
 // firing unevenly into their own pipes: its lope)
-function combustionBuffers(context, cylinders, diesel, seed, shape = {}) {
+// A sound's making in steps: a generator that yields as it goes and returns what it made. `finish` runs one to its end
+// at once (when it's needed now), `makeAhead` a few milliseconds of each at a time between frames until they're made
+// (a long synthesis in one piece, even in an idle callback, which in a game that never idles comes on its timeout,
+// held up a frame: the bells 43 ms, a sports car's engine 30 ms). Either way the same samples.
+export function making(steps) { return { steps, done: false, value: undefined }; }
+function step(job) {
+  const r = job.steps.next();
+  if (r.done) { job.done = true; job.value = r.value; job.steps = null; }
+}
+export function finish(job) {
+  while (!job.done) step(job);
+  return job.value;
+}
+export function makeAhead(jobs) {
+  const slice = () => {
+    const start = performance.now();
+    for (const job of jobs) while (!job.done && performance.now() - start < 3) step(job);
+    if (jobs.some((job) => !job.done)) setTimeout(slice, 0);
+  };
+  setTimeout(slice, 0);
+}
+
+function combustionBuffers(...args) { return finish(making(combustionMaking(...args))); }
+function* combustionMaking(context, cylinders, diesel, seed, shape = {}) {
   const rate = context.sampleRate;
   const referenceRPM = 1200;
   const highReferenceRPM = shape.high || (diesel ? 2400 : 3600);
@@ -52,7 +76,7 @@ function combustionBuffers(context, cylinders, diesel, seed, shape = {}) {
   const resonance = (shape.resonance || (diesel ? 93 : cylinders === 6 ? 118 : 145)) * (0.97 + random() * 0.06);
   const duration = Math.round(rate * (shape.length || (diesel ? 0.062 : 0.048)));
 
-  function exhaustBuffer(rpm, clatter) {
+  function* exhaustMaking(rpm, clatter) {
     const length = Math.round(cycles * 120 / rpm * rate);
     const buffer = context.createBuffer(1, length, rate);
     const pressure = buffer.getChannelData(0);
@@ -85,13 +109,14 @@ function combustionBuffers(context, cylinders, diesel, seed, shape = {}) {
         }
         if (++index === length) index = 0;
       }
+      yield;
     }
     return normalizeLoop(buffer, 0.30);
   }
 
   return {
-    exhaust: exhaustBuffer(referenceRPM, mechanical.getChannelData(0)),
-    highExhaust: exhaustBuffer(highReferenceRPM),
+    exhaust: yield* exhaustMaking(referenceRPM, mechanical.getChannelData(0)),
+    highExhaust: yield* exhaustMaking(highReferenceRPM),
     mechanical: normalizeLoop(mechanical, diesel ? 0.22 : 0.18, 0.85),
     referenceRPM,
     highReferenceRPM
@@ -269,13 +294,13 @@ export function createSynthResources(context) {
   // tourer's), its banks' uneven beat in a deep, slow ring; a high-revving V10 (the supercar's and the sports car's),
   // tight and bright; and a turbocharged four (the hot hatch's), a hard, short bark
   const fast = {
-    v8: () => combustionBuffers(context, 8, false, 0x76386c6f, { resonance: 88, decay: 0.017, length: 0.06, bank: [1, 0.58, 0.62, 1, 0.55, 0.95, 1, 0.6] }),
-    exotic: () => combustionBuffers(context, 10, false, 0x65786f74, { resonance: 170, decay: 0.008, length: 0.038, high: 5600 }),
-    turbo4: () => combustionBuffers(context, 4, false, 0x74726234, { resonance: 150, decay: 0.009, length: 0.042, high: 4000 }),
+    v8: () => combustionMaking(context, 8, false, 0x76386c6f, { resonance: 88, decay: 0.017, length: 0.06, bank: [1, 0.58, 0.62, 1, 0.55, 0.95, 1, 0.6] }),
+    exotic: () => combustionMaking(context, 10, false, 0x65786f74, { resonance: 170, decay: 0.008, length: 0.038, high: 5600 }),
+    turbo4: () => combustionMaking(context, 4, false, 0x74726234, { resonance: 150, decay: 0.009, length: 0.042, high: 4000 }),
     // the roadster's free-revving four, a crisper, livelier rasp than the sedan's; the sport bike's inline four, a
     // smooth, tight howl (each pitched no higher than the sedan's: the ring and the shorter pulses make them bright)
-    na4: () => combustionBuffers(context, 4, false, 0x6e613461, { resonance: 132, decay: 0.01, length: 0.044, high: 4200 }),
-    inline4: () => combustionBuffers(context, 4, false, 0x69346d63, { resonance: 158, decay: 0.008, length: 0.036, high: 4800 })
+    na4: () => combustionMaking(context, 4, false, 0x6e613461, { resonance: 132, decay: 0.01, length: 0.044, high: 4200 }),
+    inline4: () => combustionMaking(context, 4, false, 0x69346d63, { resonance: 158, decay: 0.008, length: 0.036, high: 4800 })
   };
   const wave = (harmonics) => context.createPeriodicWave(new Float32Array(harmonics.length), new Float32Array(harmonics));
   const helicopter = rotorBuffers(context);
@@ -285,10 +310,15 @@ export function createSynthResources(context) {
       bus: combustionBuffers(context, 6, true, 0x64696573),
       moto: combustionBuffers(context, 2, false, 0x6d6f746f)
   };
+  const fastJobs = [];
   for (const kind in fast) {
-    let made = null;
-    Object.defineProperty(combustion, kind, { get: () => made ??= fast[kind](), enumerable: true });
+    const job = making(fast[kind]());
+    fastJobs.push(job);
+    Object.defineProperty(combustion, kind, { get: () => finish(job), enumerable: true });
   }
+  // made ahead, a little at a time, so the first sports car within earshot costs no frame (~30 ms each); not on the
+  // Xbox, short of memory, where only those heard are made
+  if (!XBOX) makeAhead(fastJobs);
   return {
     noise,
     impulse,

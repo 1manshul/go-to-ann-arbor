@@ -748,8 +748,15 @@ function rigMaterial() {
   return m;
 }
 // a geometry for a single mesh (the player's): its tint a plain vertex attribute
+// (the shape's own attributes shared, not copied: each of a kind parked about town is the same shape in its own paint)
 function tinted(geo, hex) {
-  const g = geo.clone();
+  const g = new THREE.BufferGeometry();
+  for (const [k, a] of Object.entries(geo.attributes)) if (k !== 'tint') g.setAttribute(k, a);
+  if (geo.index) g.setIndex(geo.index);
+  for (const gr of geo.groups) g.addGroup(gr.start, gr.count, gr.materialIndex);
+  if (geo.boundingBox) g.boundingBox = geo.boundingBox.clone();
+  if (geo.boundingSphere) g.boundingSphere = geo.boundingSphere.clone();
+  g.name = geo.name;
   const n = g.attributes.position.count, a = new Float32Array(n * 3);
   C.setHex(hex);
   for (let i = 0; i < n; i++) { a[i * 3] = C.r; a[i * 3 + 1] = C.g; a[i * 3 + 2] = C.b; }

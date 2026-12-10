@@ -1667,7 +1667,7 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
       delete m.userData.shadowStandIn;
       m.userData.streamed = true;
     }
-    gpuOnly(made);
+    gpuOnly(made, { bytes: TIER.name === 'phone' });
     group.add(made);
     made.updateMatrixWorld(true);
     built.set(key, made);

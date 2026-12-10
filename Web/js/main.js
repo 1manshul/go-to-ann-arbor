@@ -1,6 +1,7 @@
 // Lamp's game runtime first: in Lamp's preview it sets the clock and random numbers before anything reads them.
 import { game, hot, save, load, log, asset, input, onInput, label, glyph, pendingRestore, rumble, BUTTON, STICK, TRIGGER } from '../lamp-game.js';
 import { BIKE_OFF_DV, bikeOnCar } from './car-bikes.js';
+import { sunShadowPass } from './shadow-cadence.js';
 import * as THREE from 'three/webgpu';
 import { pass, mrt, output, normalView, positionView, metalness, roughness, vec2, vec3, smoothstep } from 'three/tsl';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -339,8 +340,10 @@ async function initApp() {
     // (scene-culling.js)
     const culled = cull ? cull(group, [group], QUALITY.shadows) : []; // no stand-ins without shadows
     // (on a phone, its triangles' shared corners shared first: gpu-only.js compactVertices)
-    // (its still meshes that share a material drawn as one, each still culled on its own: multi-range.js)
-    const merged = still ? multiRange(group, renderer) : [];
+    // (its still meshes that share a material drawn as one, each still culled on its own: multi-range.js. Not on a
+    // phone, where memory is short: the merge holds a second copy of the part's vertices while it's made, and comes
+    // before the shared corners above could shrink them)
+    const merged = still && TIER.name !== 'phone' ? multiRange(group, renderer) : [];
     if (still) gpuOnly(group, { compact: TIER.name === 'phone' });
     for (const m of merged) gpuOnly(m);
     return {
@@ -3163,7 +3166,7 @@ async function initApp() {
       // which must not be mid-step for two of them in the same microtask checkpoint
       await nextTask();
       try {
-        await renderer.compileAsync(object, cameraSystem.camera, scene);
+        await compileWhole(object, scene);
       } catch (e) {
         console.warn('[compile]', e); // the warm-up frame compiles it instead
       }
@@ -3215,11 +3218,14 @@ async function initApp() {
       const shadowsWere = renderer.shadowMap.enabled;
       if (unshadowed) renderer.shadowMap.enabled = false;
       let done;
-      try { done = renderer.compileAsync(object, cameraSystem.camera, scene); } catch (e) { console.warn('[compile]', e); }
+      try { done = compileWhole(object, scene); } catch (e) { console.warn('[compile]', e); }
       renderer.shadowMap.enabled = shadowsWere;
       renderer.setMRT(null);
       renderer.setRenderTarget(null);
+      let shadowDone;
+      if (!unshadowed) try { shadowDone = compileShadow(object); } catch (e) { console.warn('[compile]', e); }
       for (const o of wasCulled) o.frustumCulled = true;
+      await Promise.resolve(shadowDone).catch(() => {});
       await Promise.resolve(done).catch(() => {});
       if (detached) object.traverse((o) => o.geometry?.dispose());
       count++;
@@ -3236,8 +3242,31 @@ async function initApp() {
   // and at once after the camera has gone 150 m: a walk of the whole scene costs a frame a millisecond or more there)
   let warmScanAt = 3, warming = false, warmEvery = 2;
   const warmFrom = { x: Infinity, z: Infinity };
+  // An instanced mesh with none of its instances yet (skid marks, a hydrant's spray, the cargo a train hasn't loaded)
+  // is left out of a compile as out of a frame, its shader made on the frame its first instance shows (30-60 ms):
+  // each is given one for the moment compileAsync takes the scene's objects (at once, before it waits on the GPU)
+  const compileWhole = (object, target, camera = cameraSystem.camera) => {
+    const empty = [];
+    object.traverse((o) => { if (o.count === 0 && (o.isInstancedMesh || o.multiRange?.instanced)) { empty.push(o); o.count = 1; } });
+    try { return renderer.compileAsync(object, camera, target); } finally { for (const o of empty) o.count = 0; }
+  };
+  // and its shader in the sun's shadow map (each material's own there, its shape and any movement of its vertices;
+  // the warm-up frame makes those of what's in the scene at the start), as shadow-cadence.js last drew it
+  const compileShadow = (object) => {
+    const pass = sunShadowPass();
+    let casts = false;
+    object.traverse((o) => { casts ||= o.castShadow; });
+    if (!casts || !pass || !renderer.shadowMap.enabled) return;
+    const was = scene.overrideMaterial;
+    renderer.setRenderTarget(pass.target);
+    renderer.setMRT(null);
+    scene.overrideMaterial = pass.material;
+    try { return compileWhole(object, scene, pass.camera); } finally { scene.overrideMaterial = was; renderer.setRenderTarget(null); }
+  };
   const warmKey = (o) => `${[o.material].flat().map((m) => m.id).join(',')}|${Object.keys(o.geometry.attributes).sort().join(',')}|${o.geometry.index ? 'i' : 'p'}|${o.isInstancedMesh ? 'n' : ''}${o.isBatchedMesh ? 'b' : ''}${o.castShadow ? 's' : ''}${o.receiveShadow ? 'r' : ''}${o.instanceColor ? 'c' : ''}${o.morphTexture ? 'm' : ''}`;
   const warmDistance = (o, x, z) => {
+    // (one drawn wherever it is, never culled: skid marks, spray, leashes, their bounds wherever they were made)
+    if (!o.frustumCulled) return 0;
     const s = (o.isInstancedMesh && o.boundingSphere) || o.geometry.boundingSphere;
     if (!s) return 0;
     warmSphere.copy(s).applyMatrix4(o.matrixWorld);
@@ -3249,7 +3278,7 @@ async function initApp() {
     warmFrom.x = x; warmFrom.z = z;
     const queued = warmQueue.length;
     scene.traverse((o) => {
-      if (warmChecked.has(o) || !o.isMesh || !o.geometry?.attributes.position || o.userData.shadowProxy || !o.layers.test(cameraSystem.camera.layers)) return;
+      if (warmChecked.has(o) || !(o.isMesh || o.isLine || o.isPoints) || !o.geometry?.attributes.position || o.userData.shadowProxy || !o.layers.test(cameraSystem.camera.layers)) return;
       const key = o.userData.warmKey ??= warmKey(o);
       if (warmSeen.has(key)) { warmChecked.add(o); return; }
       if (warmDistance(o, x, z) > TIER.warmReach) return;
@@ -3277,10 +3306,13 @@ async function initApp() {
       renderer.setRenderTarget(scenePass.renderTarget);
       renderer.setMRT(sceneMRT);
       let done;
-      try { done = renderer.compileAsync(object, cameraSystem.camera, scene); } catch (e) { console.warn('[compile]', e); }
+      try { done = compileWhole(object, scene); } catch (e) { console.warn('[compile]', e); }
       renderer.setMRT(null);
       renderer.setRenderTarget(null);
+      let shadowDone;
+      try { shadowDone = compileShadow(object); } catch (e) { console.warn('[compile]', e); }
       object.visible = wasVisible; object.frustumCulled = wasCulled;
+      await Promise.resolve(shadowDone).catch(() => {});
       await Promise.resolve(done).catch(() => {});
       count++;
     }

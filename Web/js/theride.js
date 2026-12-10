@@ -494,13 +494,23 @@ function placeStopSigns(stops, network) {
   const placed = [];
   // every road by 50 m cell, each in every cell within its width (and 2 m) of it, to tell whether a spot is on one
   const CELL = 50, grid = new Map(), cellKey = (ix, iz) => ix * 100003 + iz;
+  // (the cells along it, sampled every half cell, not every cell of its bounding box: a long diagonal road or a
+  // freeway's box is thousands of cells it never comes near)
+  const mine = new Set();
   for (const e of edges) {
-    const x1 = e.sx + e.dx * e.len, z1 = e.sz + e.dz * e.len, m = (e.half || 0) + 2;
-    for (let ix = Math.floor((Math.min(e.sx, x1) - m) / CELL); ix <= Math.floor((Math.max(e.sx, x1) + m) / CELL); ix++) {
-      for (let iz = Math.floor((Math.min(e.sz, z1) - m) / CELL); iz <= Math.floor((Math.max(e.sz, z1) + m) / CELL); iz++) {
-        const k = cellKey(ix, iz);
-        if (!grid.has(k)) grid.set(k, []);
-        grid.get(k).push(e);
+    const m = (e.half || 0) + 2, steps = Math.max(1, Math.ceil(e.len / (CELL / 2)));
+    mine.clear();
+    for (let k = 0; k <= steps; k++) {
+      const t = (k / steps) * e.len, x = e.sx + e.dx * t, z = e.sz + e.dz * t;
+      for (let ix = Math.floor((x - m - CELL / 4) / CELL); ix <= Math.floor((x + m + CELL / 4) / CELL); ix++) {
+        for (let iz = Math.floor((z - m - CELL / 4) / CELL); iz <= Math.floor((z + m + CELL / 4) / CELL); iz++) {
+          const key = cellKey(ix, iz);
+          if (mine.has(key)) continue;
+          mine.add(key);
+          let list = grid.get(key);
+          if (!list) grid.set(key, (list = []));
+          list.push(e);
+        }
       }
     }
   }
@@ -522,12 +532,22 @@ function placeStopSigns(stops, network) {
   };
   let mapped = false;
   const clear = (px, pz) => !onRoad(px, pz) && (!mapped || !!blockAt(px, pz));
+  const near = [], seen = new Map(), order = new Map(edges.map((e, k) => [e, k])), NONE = [];
+  const ring = Math.ceil(edges.reduce((m, e) => Math.max(m, e.half || 0), 0) + 14) > CELL ? 2 : 1;
   const SLIDES = [0];
   for (let d = 2; d <= 30; d += 2) SLIDES.push(-d, d);
   for (let i = 0; i < stops.length; i++) {
     const [, x, z] = stops[i];
     let best = null, bd = Infinity;
-    for (const e of edges) {
+    // (only the roads listed in the 50 m squares around it: a stop is never more than a road's half and 14 m off one,
+    // under a square for all but the widest, and each road is in every square it passes; in the network's own order)
+    near.length = 0;
+    const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
+    for (let ix = cx - ring; ix <= cx + ring; ix++) for (let iz = cz - ring; iz <= cz + ring; iz++) {
+      for (const e of grid.get(cellKey(ix, iz)) || NONE) if (seen.get(e) !== i) { seen.set(e, i); near.push(e); }
+    }
+    near.sort((a, b) => order.get(a) - order.get(b));
+    for (const e of near) {
       const qx = x - e.sx, qz = z - e.sz;
       const s = qx * e.dx + qz * e.dz;
       if (s < 0 || s > e.len) continue;

@@ -1880,24 +1880,38 @@ async function drapeLayers(part, jobs) {
   for (const job of jobs) job.key = `${groundKey}.${job.instances ? 'i' : 'm'}${job.tolerance}.${fingerprint(job.inputs)}`;
   const saved = await readSaved(part, jobs.map((j) => j.key));
   const missing = jobs.filter((j, i) => !(j.tiles = saved[i]));
-  if (missing.length) {
-    for (const job of missing) job.layer = splitLong(job.make(false));
-    if (grid.core) {
-      // on the city's mesh the cut comes back indexed: a big layer is put in its tiles first and each tile cut
-      const parts = missing.map((j) => (j.instances || j.layer.count > 30000 ? tilesOfLayer(j.layer) : [j.layer]));
-      const cut = await cutOnCores(ground, parts.flatMap((list, i) => list.map((layer) => ({ layer, tolerance: missing[i].tolerance }))));
-      let at = 0;
-      missing.forEach((j, i) => { j.tiles = cut.slice(at, (at += parts[i].length)); j.layer = null; });
-    } else {
-      const cut = await cutOnCores(ground, missing);
-      missing.forEach((j, i) => {
-        j.tiles = j.instances || cut[i].count > 30000 ? tilesOfLayer(cut[i]) : [cut[i]];
-        j.layer = null;
-      });
-    }
-    writeSaved(part, jobs.map((j) => j.key), missing.map((j) => [j.key, j.tiles]));
+  // Where the ground streams (a phone, a light Mac), a part's layers are cut a few at a time, about CUT_BATCH vertices
+  // each: cut all at once, the road markings' 169 chunks held every copy the cut makes (unindexed, in pieces for the
+  // workers, back from them, put together, in tiles) at the same moment, the start's biggest peak by far
+  const batches = [[]];
+  let size = 0;
+  for (const job of missing) {
+    const n = job.obj?.geometry?.index?.count ?? job.obj?.geometry?.attributes.position.count ?? 0;
+    if (stream.radius && size && size + n > CUT_BATCH) { batches.push([]); size = 0; }
+    batches[batches.length - 1].push(job);
+    size += n;
   }
+  for (const batch of batches) if (batch.length) await cutLayers(part, batch, ground, jobs);
   return missing.length;
+}
+const CUT_BATCH = 200000;
+// Cuts these of a part's layers (`missing`) on several cores and saves them (with the keys of all its layers, `jobs`)
+async function cutLayers(part, missing, ground, jobs) {
+  for (const job of missing) job.layer = splitLong(job.make(false));
+  if (grid.core) {
+    // on the city's mesh the cut comes back indexed: a big layer is put in its tiles first and each tile cut
+    const parts = missing.map((j) => (j.instances || j.layer.count > 30000 ? tilesOfLayer(j.layer) : [j.layer]));
+    const cut = await cutOnCores(ground, parts.flatMap((list, i) => list.map((layer) => ({ layer, tolerance: missing[i].tolerance }))));
+    let at = 0;
+    missing.forEach((j, i) => { j.tiles = cut.slice(at, (at += parts[i].length)); j.layer = null; });
+  } else {
+    const cut = await cutOnCores(ground, missing);
+    missing.forEach((j, i) => {
+      j.tiles = j.instances || cut[i].count > 30000 ? tilesOfLayer(cut[i]) : [cut[i]];
+      j.layer = null;
+    });
+  }
+  writeSaved(part, jobs.map((j) => j.key), missing.map((j) => [j.key, j.tiles]));
 }
 
 

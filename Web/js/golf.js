@@ -52,7 +52,6 @@ function ribbon(flat, w, y) {
     if (P.length && Math.hypot(x - P[P.length - 1][0], z - P[P.length - 1][1]) < 0.05) continue;
     P.push([x, z]);
   }
-  const pos = [];
   if (P.length < 2) return emptyGeo();
   // each point's offset to the left: the average of its two segments' normals, lengthened to keep the width
   const L = [];
@@ -66,6 +65,12 @@ function ribbon(flat, w, y) {
     const cos = Math.max(0.5, nx * -d1[1] + nz * d1[0]);
     L.push([nx * h / cos, nz * h / cos]);
   }
+  // (written straight into its arrays, counted first: a course's ribbons are tens of thousands of quads)
+  let quads = 0;
+  for (let i = 0; i + 1 < P.length; i++) quads += Math.max(1, Math.ceil(Math.hypot(P[i + 1][0] - P[i][0], P[i + 1][1] - P[i][1]) / 2));
+  const pos = new Float32Array(quads * 18), nor = new Float32Array(quads * 18);
+  let o = 0;
+  const put = (x, z) => { pos[o] = x; pos[o + 1] = y; pos[o + 2] = z; nor[o + 1] = 1; o += 3; };
   for (let i = 0; i + 1 < P.length; i++) {
     const [x0, z0] = P[i], [x1, z1] = P[i + 1];
     const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 2));
@@ -74,13 +79,14 @@ function ribbon(flat, w, y) {
       const ax = x0 + (x1 - x0) * t0, az = z0 + (z1 - z0) * t0, bx = x0 + (x1 - x0) * t1, bz = z0 + (z1 - z0) * t1;
       const lx0 = L[i][0] + (L[i + 1][0] - L[i][0]) * t0, lz0 = L[i][1] + (L[i + 1][1] - L[i][1]) * t0;
       const lx1 = L[i][0] + (L[i + 1][0] - L[i][0]) * t1, lz1 = L[i][1] + (L[i + 1][1] - L[i][1]) * t1;
-      const A = [ax + lx0, y, az + lz0], B = [ax - lx0, y, az - lz0], C = [bx - lx1, y, bz - lz1], D = [bx + lx1, y, bz + lz1];
-      pos.push(...A, ...C, ...B, ...A, ...D, ...C);
+      // A, C, B and A, D, C: A and B either side at the start, C and D at the end
+      put(ax + lx0, az + lz0); put(bx - lx1, bz - lz1); put(ax - lx0, az - lz0);
+      put(ax + lx0, az + lz0); put(bx + lx1, bz + lz1); put(bx - lx1, bz - lz1);
     }
   }
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(pos.length).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   return geo;
 }
 

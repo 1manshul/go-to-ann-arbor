@@ -185,6 +185,10 @@ async function initApp() {
     if (loadingStatus) loadingStatus.textContent = message;
     if (loadingTrack) loadingTrack.classList.add('is-indeterminate');
     if (document.hidden || warmStart) return;
+    // (on a phone, a quarter second idle first: Safari's engine collects what the stage before let go only when the page
+    // is idle that long, and without it the start's leftovers pile up to a peak the phone stops the page at: about
+    // 2.8 GB to 2.45 GB at its worst, with the road markings cut a batch at a time (terrain.js), for three seconds more)
+    if (TIER.name === 'phone') await new Promise((resolve) => setTimeout(resolve, 250));
     // (a frame waited for only when the last label has been up a while: each wait is a frame and a timer, and a
     // label shown for less than that isn't read)
     if (performance.now() - paintedAt < 150) return;

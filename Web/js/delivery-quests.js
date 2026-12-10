@@ -6,26 +6,44 @@ const STORAGE_VERSION = 1;
 const ACTIVE_STAGES = new Set(['to-pickup', 'to-dropoff']);
 const JOB_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-// These coordinates use the named places' current map coordinates as provisional meeting points. They have not yet
-// been checked against curb access, building footprints, or road connectivity; tune them before wiring up gameplay.
+// Stops are placed at or close to existing road-side views and access points. Their 40 m zones let the player arrive
+// from the adjacent road; inspect the road rings in play and adjust individual centers if a stop feels misplaced.
 const authoredJobs = [
   {
     id: 'kerrytown-to-union',
     title: 'Kerrytown run',
-    pickup: { name: 'Kerrytown Market', x: 175.2, z: -555.8 },
-    dropoff: { name: 'Michigan Union', x: 562.2, z: 498.2 }
+    pickup: { name: 'Kerrytown Market', x: 208, z: -586, radius: 40 },
+    dropoff: { name: 'Michigan Union', x: 597, z: 494, radius: 40 }
   },
   {
     id: 'farmers-market-to-main-street',
     title: 'Market to Main Street',
-    pickup: { name: 'Ann Arbor Farmers Market', x: 149.1, z: -482.2 },
-    dropoff: { name: 'Main Street', x: -19.2, z: 112 }
+    pickup: { name: 'Ann Arbor Farmers Market', x: 206, z: -500, radius: 40 },
+    dropoff: { name: 'Main Street', x: -19.2, z: 112, radius: 40 }
   },
   {
     id: 'amtrak-to-umma',
     title: 'Station to the Museum',
-    pickup: { name: 'Ann Arbor Amtrak Station', x: 261.3, z: -230.2 },
-    dropoff: { name: 'University of Michigan Museum of Art', x: 705.5, z: 450.5 }
+    pickup: { name: 'Ann Arbor Amtrak Station', x: 418, z: -870, radius: 40 },
+    dropoff: { name: 'University of Michigan Museum of Art', x: 690, z: 450, radius: 40 }
+  },
+  {
+    id: 'gallup-to-campus',
+    title: 'Gallup to Campus',
+    pickup: { name: 'Gallup Park access', x: 3962, z: 316, radius: 40 },
+    dropoff: { name: 'Michigan Union', x: 597, z: 494, radius: 40 }
+  },
+  {
+    id: 'stadium-to-market',
+    title: 'Stadium to Market',
+    pickup: { name: 'Michigan Stadium west access', x: -175, z: 1450, radius: 40 },
+    dropoff: { name: 'Ann Arbor Farmers Market', x: 206, z: -500, radius: 40 }
+  },
+  {
+    id: 'west-park-to-station',
+    title: 'West Park to Station',
+    pickup: { name: 'West Park on West Huron Street', x: -700, z: -590, radius: 40 },
+    dropoff: { name: 'Ann Arbor Amtrak Station', x: 418, z: -870, radius: 40 }
   }
 ];
 
@@ -44,7 +62,7 @@ function validateAndFreezeJobs(jobs) {
       if (!stop || typeof stop !== 'object' || typeof stop.name !== 'string' || !stop.name.trim()) {
         throw new TypeError(`Delivery job ${job.id} needs a ${kind} name`);
       }
-      const radius = stop.radius === undefined ? 24 : stop.radius;
+      const radius = stop.radius === undefined ? 40 : stop.radius;
       if (!Number.isFinite(stop.x) || !Number.isFinite(stop.z) || !Number.isFinite(radius) || radius <= 0) {
         throw new TypeError(`Delivery job ${job.id} has invalid ${kind} coordinates or radius`);
       }
@@ -75,7 +93,7 @@ export function createDeliveryQuests(options = {}) {
   const storageKey = typeof options.storageKey === 'string' && options.storageKey
     ? options.storageKey
     : STORAGE_KEY;
-  const jobs = DELIVERY_JOBS;
+  const jobs = Object.hasOwn(options, 'jobs') ? validateAndFreezeJobs(options.jobs) : DELIVERY_JOBS;
   const jobsById = new Map(jobs.map((job) => [job.id, job]));
 
   let stage = 'inactive';

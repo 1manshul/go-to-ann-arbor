@@ -141,3 +141,10 @@ To make the first implementation small and predictable, use these defaults unles
 - Walk through the manual verification steps above, covering automatic pickup/delivery, abandonment, reload/reset, manual routes, mode changes, split-screen, and narrow viewports.
 - Adjust destination coordinates and arrival radius based on how the locations feel in play.
 
+### Phase 6: Larger zones and road markers
+
+- Increase the delivery arrival radius, verify every authored stop against drivable road access, and add three more jobs.
+- Add a reusable ground marker that shows the active destination and configured arrival-zone extent.
+- Preserve the existing HUD/map state flow and verify marker visibility, lifecycle, and expanded job selection.
+- Follow the detailed scope and acceptance checks in [delivery-quests-phase-6.md](delivery-quests-phase-6.md).
+

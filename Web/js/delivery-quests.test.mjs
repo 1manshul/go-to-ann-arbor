@@ -12,6 +12,7 @@ const mainSource = await readFile(new URL('./main.js', import.meta.url), 'utf8')
 const mapSource = await readFile(new URL('./city-map.js', import.meta.url), 'utf8');
 const htmlSource = await readFile(new URL('../index.html', import.meta.url), 'utf8');
 const cssSource = await readFile(new URL('../css/style.css', import.meta.url), 'utf8');
+const markerSource = await readFile(new URL('./delivery-stop-marker.js', import.meta.url), 'utf8');
 
 function makeStorage(initial = {}) {
   const values = new Map(Object.entries(initial));
@@ -28,17 +29,35 @@ const create = (storage = makeStorage()) => createDeliveryQuests({ storage, stor
 const saved = (jobId, stage) => JSON.stringify({ version: 1, jobId, stage });
 const first = DELIVERY_JOBS[0];
 
-test('exports three frozen jobs with frozen, distinct destinations', () => {
-  assert.equal(DELIVERY_JOBS.length, 3);
+test('exports six frozen jobs with frozen destinations and larger arrival radii', () => {
+  assert.equal(DELIVERY_JOBS.length, 6);
   assert.equal(Object.isFrozen(DELIVERY_JOBS), true);
+  assert.equal(new Set(DELIVERY_JOBS.map((job) => job.id)).size, 6);
   for (const job of DELIVERY_JOBS) {
     assert.equal(Object.isFrozen(job), true);
     assert.equal(Object.isFrozen(job.pickup), true);
     assert.equal(Object.isFrozen(job.dropoff), true);
     assert.ok(Math.hypot(job.pickup.x - job.dropoff.x, job.pickup.z - job.dropoff.z) >= 25);
-    assert.equal(job.pickup.radius, 24);
-    assert.equal(job.dropoff.radius, 24);
+    assert.equal(job.pickup.radius, 40);
+    assert.equal(job.dropoff.radius, 40);
   }
+  assert.deepEqual(DELIVERY_JOBS.slice(3).map((job) => job.id), [
+    'gallup-to-campus', 'stadium-to-market', 'west-park-to-station'
+  ]);
+});
+
+test('defaults omitted stop radii to 40 metres in injected job data', () => {
+  const quests = createDeliveryQuests({
+    storage: makeStorage(),
+    storageKey: KEY,
+    jobs: [{
+      id: 'custom-route', title: 'Custom route',
+      pickup: { name: 'Pickup', x: 0, z: 0 },
+      dropoff: { name: 'Drop-off', x: 100, z: 0 }
+    }]
+  });
+  assert.equal(quests.jobs[0].pickup.radius, 40);
+  assert.equal(quests.jobs[0].dropoff.radius, 40);
 });
 
 test('starts a valid job and rejects unknown or overlapping starts without mutation', () => {
@@ -195,8 +214,9 @@ test('storage read, write, and remove errors do not break in-memory play', () =>
 });
 
 test('main creates one quest instance and imports the Phase 1 module', () => {
-  assert.match(mainSource, /import\s+\{\s*createDeliveryQuests\s*\}\s+from\s+'\.\/delivery-quests\.js'/);
-  assert.equal((mainSource.match(/const deliveryQuests = createDeliveryQuests\(\)/g) || []).length, 1);
+  assert.match(mainSource, /import\s+\{\s*DELIVERY_JOBS,\s*createDeliveryQuests\s*\}\s+from\s+'\.\/delivery-quests\.js'/);
+  assert.equal((mainSource.match(/const deliveryQuests = createDeliveryQuests\(\{ jobs:/g) || []).length, 1);
+  assert.match(mainSource, /roadSideDeliveryJobs\(DELIVERY_JOBS, trafficSystem\.network\)/);
 });
 
 test('main updates player one after split state is resolved and pauses while split is drawn', () => {
@@ -264,6 +284,21 @@ test('delivery HUD refreshes after quest transitions, preserves map projection, 
   assert.match(cssSource, /\.delivery-nav \{[\s\S]*pointer-events: none;/);
   assert.match(mainSource, /announceDelivery\(`Parcel picked up\. Deliver to/);
   assert.match(mainSource, /announceDelivery\(`Delivery complete:/);
+});
+
+test('world marker scales to the configured radius, uses depth testing, and clears with quest lifecycle', () => {
+  assert.match(markerSource, /new THREE\.RingGeometry\(0\.985, 1, 128\)/);
+  assert.match(markerSource, /depthTest: true/);
+  assert.match(markerSource, /zone\.scale\.set\(destination\.radius, 1, destination\.radius\)/);
+  assert.match(markerSource, /const color = destination\.kind === 'pickup' \? PICKUP_COLOR : DROPOFF_COLOR/);
+  assert.match(markerSource, /group\.position\.set\(destination\.x, surfaceY \+ SURFACE_OFFSET, destination\.z\)/);
+  assert.match(markerSource, /function clear\(\)[\s\S]*group\.visible = false/);
+  assert.match(markerSource, /function dispose\(\)[\s\S]*child\.geometry\?\.dispose\(\)[\s\S]*child\.material\?\.dispose\(\)/);
+
+  assert.match(mainSource, /createDeliveryStopMarker\(\)/);
+  assert.match(mainSource, /deliveryStopMarker\.clear\(\)/);
+  assert.match(mainSource, /deliveryStopMarker\.update\(deliveryDestination,[\s\S]{0,180}groundHeight\(deliveryDestination\.x, deliveryDestination\.z\)/);
+  assert.match(mainSource, /const deliveryDestination = split\.drawn \? null : deliveryQuests\.destination/);
 });
 
 test('main resets quests with the game without mixing them into player-position saves', () => {

@@ -57,7 +57,8 @@ import { createWireSparks } from './wire-sparks.js';
 import { createWallDebris } from './wall-debris.js';
 import { createLooseCargo } from './car-cargo.js';
 import { CityMapSystem } from './city-map.js';
-import { createDeliveryQuests } from './delivery-quests.js';
+import { DELIVERY_JOBS, createDeliveryQuests } from './delivery-quests.js';
+import { createDeliveryStopMarker } from './delivery-stop-marker.js';
 import { setupSceneCulling, updateSceneCulling, cullAlso, showShadowStandIns } from './scene-culling.js';
 import { installNodeFrameIds } from './node-frame-ids.js';
 import { loadTerrain, setPools, setOnTerrain, groundHeight, waterLevel, riverDepth, streamGround, updateGroundStreaming, putStreamedGround, streamNear, groundStreamCenter } from './terrain.js';
@@ -1610,8 +1611,44 @@ async function initApp() {
     }
   });
   const carRadio = new CarRadio();
+  // Move each authored landmark anchor to the closest lane center before making it a quest destination. This keeps
+  // the real trigger center and its world-space radius ring on a drivable surface without coupling quest state to Three.
+  function roadSideDeliveryJobs(jobs, network) {
+    const edges = network?.edges || [];
+    const maxDistanceSq = 180 * 180;
+    return jobs.map((job) => {
+      const snapped = { id: job.id, title: job.title };
+      for (const kind of ['pickup', 'dropoff']) {
+        const stop = job[kind];
+        let best = null, bestDistanceSq = maxDistanceSq;
+        for (const edge of edges) {
+          if (!(edge.span > 0) || !Array.isArray(edge.lanes)) continue;
+          const along = Math.max(1, Math.min(edge.span - 1,
+            (stop.x - edge.x0) * edge.dx + (stop.z - edge.z0) * edge.dz));
+          const centerX = edge.x0 + edge.dx * along;
+          const centerZ = edge.z0 + edge.dz * along;
+          for (const laneOffset of edge.lanes) {
+            const x = centerX + edge.rx * laneOffset;
+            const z = centerZ + edge.rz * laneOffset;
+            const distanceSq = (x - stop.x) ** 2 + (z - stop.z) ** 2;
+            if (distanceSq < bestDistanceSq) {
+              bestDistanceSq = distanceSq;
+              best = { x, z };
+            }
+          }
+        }
+        snapped[kind] = { ...stop, ...(best || {}) };
+        if (!best) log(`[delivery] no nearby road lane for ${stop.name}; using its authored stop point`);
+      }
+      return snapped;
+    });
+  }
   // Delivery quest state is independent of the player-position save and restores its own in-progress job.
-  const deliveryQuests = createDeliveryQuests();
+  const deliveryQuests = createDeliveryQuests({ jobs: roadSideDeliveryJobs(DELIVERY_JOBS, trafficSystem.network) });
+  const deliveryStopMarker = live.keep('deliveryStopMarker', () => createDeliveryStopMarker(), {
+    from: ['js/delivery-stop-marker.js']
+  });
+  scene.add(deliveryStopMarker.group);
   // split screen's state (see showSplit), here before anything that reads it
   const split = { on: false, second: null, view: null, offered: false, kept: null, drawn: false };
   const swingFoci = [null, null];
@@ -1894,6 +1931,7 @@ async function initApp() {
   function resetGame() {
     const cm = controllerManager;
     deliveryQuests.reset();
+    deliveryStopMarker.clear();
     const p = cm.entities.person;
     // a round of golf or a line in the water ended now, not left to end on its own a frame later (and its saved round
     // with it)
@@ -3788,6 +3826,10 @@ async function initApp() {
     }
     renderDeliveryMenu();
     renderDeliveryHud();
+    const deliveryDestination = split.drawn ? null : deliveryQuests.destination;
+    deliveryStopMarker.update(deliveryDestination,
+      deliveryDestination ? groundHeight(deliveryDestination.x, deliveryDestination.z) : 0,
+      !split.drawn);
     tickRecording(rawDt);
 // the camera under the river's surface: murky green fog and a tint over the view
     {

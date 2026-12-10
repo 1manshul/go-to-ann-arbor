@@ -57,6 +57,7 @@ import { createWireSparks } from './wire-sparks.js';
 import { createWallDebris } from './wall-debris.js';
 import { createLooseCargo } from './car-cargo.js';
 import { CityMapSystem } from './city-map.js';
+import { createDeliveryQuests } from './delivery-quests.js';
 import { setupSceneCulling, updateSceneCulling, cullAlso, showShadowStandIns } from './scene-culling.js';
 import { installNodeFrameIds } from './node-frame-ids.js';
 import { loadTerrain, setPools, setOnTerrain, groundHeight, waterLevel, riverDepth, streamGround, updateGroundStreaming, putStreamedGround, streamNear, groundStreamCenter } from './terrain.js';
@@ -1609,6 +1610,8 @@ async function initApp() {
     }
   });
   const carRadio = new CarRadio();
+  // Delivery quest state is independent of the player-position save and restores its own in-progress job.
+  const deliveryQuests = createDeliveryQuests();
   // split screen's state (see showSplit), here before anything that reads it
   const split = { on: false, second: null, view: null, offered: false, kept: null, drawn: false };
   const swingFoci = [null, null];
@@ -1890,6 +1893,7 @@ async function initApp() {
   // back to now and what earlier plays left behind (parked cars swapped) forgotten
   function resetGame() {
     const cm = controllerManager;
+    deliveryQuests.reset();
     const p = cm.entities.person;
     // a round of golf or a line in the water ended now, not left to end on its own a frame later (and its saved round
     // with it)
@@ -2613,6 +2617,199 @@ async function initApp() {
       }
     });
   });
+
+  const deliveryButton = document.getElementById('btn-deliveries');
+  const deliveryPopover = document.getElementById('deliveries-popover');
+  const deliveryMenuTitle = document.getElementById('deliveries-title');
+  const deliveryMenuList = document.getElementById('delivery-job-list');
+  const deliveryNav = document.getElementById('delivery-nav');
+  const deliveryStageEl = document.getElementById('delivery-stage');
+  const deliveryTargetEl = document.getElementById('delivery-target');
+  const deliveryDistanceEl = document.getElementById('delivery-distance');
+  const deliveryAnnouncement = document.getElementById('delivery-announcement');
+  let choosingAnotherDelivery = false;
+  let renderedDeliveryMenuKey = '';
+
+  function announceDelivery(text) {
+    if (!deliveryAnnouncement) return;
+    deliveryAnnouncement.textContent = '';
+    requestAnimationFrame(() => { deliveryAnnouncement.textContent = text; });
+  }
+
+  function deliveryMenuKey() {
+    const state = deliveryQuests.snapshot();
+    return `${state.stage}|${state.jobId || ''}|${deliveryQuests.destination?.kind || ''}|${choosingAnotherDelivery ? 1 : 0}`;
+  }
+
+  function appendDeliveryChoices() {
+    if (!deliveryMenuList) return;
+    for (const job of deliveryQuests.jobs) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'pop-item tp-btn delivery-job-choice';
+      button.dataset.deliveryJob = job.id;
+      const name = document.createElement('span');
+      name.className = 'pop-name';
+      name.textContent = job.title;
+      const details = document.createElement('span');
+      details.className = 'pop-sub';
+      details.textContent = `${job.pickup.name} → ${job.dropoff.name}`;
+      button.setAttribute('aria-label', `${job.title}: pickup at ${job.pickup.name}, deliver to ${job.dropoff.name}`);
+      button.append(name, details);
+      deliveryMenuList.append(button);
+    }
+  }
+
+  function renderDeliveryMenu(force = false) {
+    if (!deliveryMenuList || !deliveryMenuTitle) return;
+    const key = deliveryMenuKey();
+    if (!force && key === renderedDeliveryMenuKey) return;
+    renderedDeliveryMenuKey = key;
+    deliveryMenuList.replaceChildren();
+    const stage = deliveryQuests.stage;
+    const job = deliveryQuests.activeJob;
+    const destination = deliveryQuests.destination;
+    const active = stage === 'to-pickup' || stage === 'to-dropoff';
+
+    deliveryButton?.classList.toggle('has-active-delivery', active);
+    deliveryButton?.setAttribute('aria-label', active ? `Deliveries, active: ${job.title}` : 'Deliveries');
+    if (deliveryButton) deliveryButton.title = active ? `Active delivery: ${job.title}` : 'Delivery quests';
+
+    if (active && job) {
+      deliveryMenuTitle.textContent = 'Active delivery';
+      const card = document.createElement('div');
+      card.className = 'delivery-active-card';
+      const title = document.createElement('span');
+      title.className = 'pop-name';
+      title.textContent = job.title;
+      const leg = document.createElement('span');
+      leg.className = 'pop-sub';
+      leg.textContent = `${stage === 'to-pickup' ? 'Pickup' : 'Deliver'} · ${destination?.name || ''}`;
+      const route = document.createElement('span');
+      route.className = 'pop-sub';
+      route.textContent = `${job.pickup.name} → ${job.dropoff.name}`;
+      card.append(title, leg, route);
+      deliveryMenuList.append(card);
+
+      const abandon = document.createElement('button');
+      abandon.type = 'button';
+      abandon.className = 'pop-item delivery-abandon';
+      abandon.dataset.deliveryAction = 'abandon';
+      abandon.textContent = 'Abandon delivery';
+      deliveryMenuList.append(abandon);
+      return;
+    }
+
+    if (stage === 'complete' && job) {
+      deliveryMenuTitle.textContent = choosingAnotherDelivery ? 'Choose a delivery' : 'Delivery complete';
+      if (!choosingAnotherDelivery) {
+        const card = document.createElement('div');
+        card.className = 'delivery-active-card';
+        const title = document.createElement('span');
+        title.className = 'pop-name';
+        title.textContent = job.title;
+        const done = document.createElement('span');
+        done.className = 'pop-sub';
+        done.textContent = `Delivered to ${job.dropoff.name}`;
+        card.append(title, done);
+        const another = document.createElement('button');
+        another.type = 'button';
+        another.className = 'pop-item delivery-choose-another';
+        another.dataset.deliveryAction = 'choose-another';
+        another.textContent = 'Choose another delivery';
+        deliveryMenuList.append(card, another);
+        return;
+      }
+    } else {
+      deliveryMenuTitle.textContent = 'Available deliveries';
+    }
+    appendDeliveryChoices();
+  }
+
+  function formatDeliveryDistance(metres) {
+    const mile = 1609.344;
+    if (metres < mile * 0.1) {
+      const feet = Math.max(25, Math.round(metres * 3.28084 / 25) * 25);
+      return `${feet.toLocaleString('en-US')} ft`;
+    }
+    return `${(metres / mile).toFixed(1)} mi`;
+  }
+
+  function renderDeliveryHud() {
+    if (!deliveryNav) return;
+    const destination = deliveryQuests.destination;
+    const stage = deliveryQuests.stage;
+    const active = Boolean(destination && (stage === 'to-pickup' || stage === 'to-dropoff'));
+    deliveryNav.hidden = !active || split.drawn;
+    if (!active || split.drawn) return;
+
+    const entity = controllerManager.getActiveEntity();
+    const position = entity?.position;
+    if (deliveryStageEl) deliveryStageEl.textContent = stage === 'to-pickup' ? 'Pickup' : 'Deliver';
+    if (deliveryTargetEl && deliveryTargetEl.textContent !== destination.name) {
+      deliveryTargetEl.textContent = destination.name;
+      deliveryTargetEl.title = destination.name;
+    }
+    if (!position || ![position.x, position.z].every(Number.isFinite)) {
+      if (deliveryDistanceEl) deliveryDistanceEl.textContent = '';
+      return;
+    }
+
+    const dx = destination.x - position.x, dz = destination.z - position.z;
+    const distance = Math.hypot(dx, dz);
+    if (deliveryDistanceEl) deliveryDistanceEl.textContent = formatDeliveryDistance(distance);
+
+    const from = cameraSystem.currentPos, look = cameraSystem.currentLookAt;
+    const viewX = look?.x - from?.x, viewZ = look?.z - from?.z;
+    const viewYaw = Number.isFinite(viewX) && Number.isFinite(viewZ) && Math.hypot(viewX, viewZ) > 0.05
+      ? Math.atan2(viewX, viewZ)
+      : Number.isFinite(entity?.heading) ? entity.heading : 0;
+    const targetYaw = Math.atan2(dx, dz);
+    const relative = Math.atan2(Math.sin(targetYaw - viewYaw), Math.cos(targetYaw - viewYaw));
+    deliveryNav.style.setProperty('--delivery-arrow-angle', `${relative}rad`);
+    deliveryNav.classList.toggle('delivery-near', distance < 60);
+    deliveryNav.classList.toggle('delivery-ahead', Math.abs(relative) < 0.12);
+  }
+
+  deliveryPopover?.addEventListener('beforetoggle', (e) => {
+    if (e.newState === 'open') renderDeliveryMenu(true);
+    deliveryButton?.setAttribute('aria-expanded', String(e.newState === 'open'));
+  });
+  deliveryMenuList?.addEventListener('click', (e) => {
+    const button = e.target instanceof Element ? e.target.closest('button') : null;
+    if (!button || !deliveryMenuList.contains(button)) return;
+    if (button.dataset.deliveryAction === 'choose-another') {
+      choosingAnotherDelivery = true;
+      renderDeliveryMenu(true);
+      deliveryMenuList.querySelector('[data-delivery-job]')?.focus();
+      return;
+    }
+    if (button.dataset.deliveryAction === 'abandon') {
+      const event = deliveryQuests.abandon();
+      if (!event) return;
+      choosingAnotherDelivery = false;
+      showNotice('Delivery abandoned', 2.5);
+      announceDelivery(`Delivery abandoned: ${event.jobTitle}.`);
+      renderDeliveryMenu(true);
+      renderDeliveryHud();
+      deliveryMenuList.querySelector('[data-delivery-job]')?.focus();
+      return;
+    }
+    const jobId = button.dataset.deliveryJob;
+    if (!jobId) return;
+    const result = deliveryQuests.start(jobId);
+    if (!result.ok) return;
+    const job = deliveryQuests.activeJob;
+    choosingAnotherDelivery = false;
+    showNotice(`Delivery accepted · ${job.pickup.name}`, 2.5);
+    announceDelivery(`Delivery accepted: ${job.title}. Pick up at ${job.pickup.name}.`);
+    renderDeliveryMenu(true);
+    renderDeliveryHud();
+    closePopovers();
+    deliveryButton?.focus();
+  });
+  renderDeliveryMenu(true);
+  renderDeliveryHud();
 
   modeButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -3432,6 +3629,7 @@ async function initApp() {
   function showSplit(on) {
     if (on === split.drawn) return;
     split.drawn = on;
+    if (on && deliveryPopover?.matches(':popover-open')) deliveryPopover.hidePopover();
     if (on) {
       joinSecondPlayer();
       split.view ??= createSplitView(renderer, { samples: QUALITY.antialias ? 4 : 0 });
@@ -3576,6 +3774,20 @@ async function initApp() {
       showSplit(split.on && two);
       if (split.drawn) split.second.update(dt, elapsed, f.pads[1], !mapSystem.isFullMapOpen);
     }
+    // Only player one owns the delivery quest. Pause it while two views are being drawn; the module emits each
+    // pickup/delivery transition once, and its own storage keeps an in-progress job through a reload.
+    if (!split.drawn) {
+      const event = deliveryQuests.update(controllerManager.getActiveEntity()?.position);
+      if (event?.type === 'picked-up') {
+        showNotice(`Parcel picked up · Next: ${event.destination.name}`, 2.5);
+        announceDelivery(`Parcel picked up. Deliver to ${event.destination.name}.`);
+      } else if (event?.type === 'delivered') {
+        showNotice('Delivery complete', 2.5);
+        announceDelivery(`Delivery complete: ${event.jobTitle}.`);
+      }
+    }
+    renderDeliveryMenu();
+    renderDeliveryHud();
     tickRecording(rawDt);
 // the camera under the river's surface: murky green fog and a tint over the view
     {
@@ -3696,6 +3908,7 @@ async function initApp() {
     if (trafficSystem.policeHeli && trafficSystem.policeHeli.roofAt !== heliRoofAt) trafficSystem.policeHeli.roofAt = heliRoofAt;
     policeHeliHome();
     mapSystem.setPoliceHeli?.(trafficSystem.policeHeli?.active && !trafficSystem.policeHeli.leaving ? trafficSystem.policeHeli.position : null);
+    mapSystem.setQuestDestination?.(split.drawn ? null : deliveryQuests.destination);
     if (!XBOX || radarTick || mapSystem.isFullMapOpen) mapSystem.update();
     placeChampionSign();
     // (by the clock, as the weather is: a frame of play counts at most 0.05 s, and none while the page was hidden)

@@ -8,6 +8,10 @@ const moduleSource = await readFile(new URL('./delivery-quests.js', import.meta.
 const { DELIVERY_JOBS, createDeliveryQuests } = await import(
   `data:text/javascript;base64,${Buffer.from(moduleSource).toString('base64')}`
 );
+const mainSource = await readFile(new URL('./main.js', import.meta.url), 'utf8');
+const mapSource = await readFile(new URL('./city-map.js', import.meta.url), 'utf8');
+const htmlSource = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+const cssSource = await readFile(new URL('../css/style.css', import.meta.url), 'utf8');
 
 function makeStorage(initial = {}) {
   const values = new Map(Object.entries(initial));
@@ -188,5 +192,134 @@ test('storage read, write, and remove errors do not break in-memory play', () =>
   assert.equal(quests.stage, 'complete');
   assert.equal(quests.start(first.id).ok, true);
   assert.equal(quests.abandon().type, 'abandoned');
+});
+
+test('main creates one quest instance and imports the Phase 1 module', () => {
+  assert.match(mainSource, /import\s+\{\s*createDeliveryQuests\s*\}\s+from\s+'\.\/delivery-quests\.js'/);
+  assert.equal((mainSource.match(/const deliveryQuests = createDeliveryQuests\(\)/g) || []).length, 1);
+});
+
+test('main updates player one after split state is resolved and pauses while split is drawn', () => {
+  const playerUpdateAt = mainSource.indexOf('controllerManager.update(dt, elapsed');
+  const splitResolvedAt = mainSource.indexOf('showSplit(split.on && two);');
+  const questUpdateAt = mainSource.indexOf('deliveryQuests.update(controllerManager.getActiveEntity()?.position)');
+  assert.ok(playerUpdateAt >= 0 && splitResolvedAt > playerUpdateAt && questUpdateAt > splitResolvedAt);
+
+  const guardAt = mainSource.lastIndexOf('if (!split.drawn)', questUpdateAt);
+  assert.ok(guardAt > splitResolvedAt && guardAt < questUpdateAt);
+  assert.ok(!mainSource.slice(guardAt, questUpdateAt).includes('split.second.cm.getActiveEntity'));
+});
+
+test('main maps pickup and delivery events to brief notices', () => {
+  assert.match(mainSource, /event\?\.type === 'picked-up'[\s\S]{0,160}showNotice\(`Parcel picked up · Next: \$\{event\.destination\.name\}`/);
+  assert.match(mainSource, /event\?\.type === 'delivered'[\s\S]{0,80}showNotice\('Delivery complete'/);
+});
+
+test('delivery HUD markup provides a native picker, named controls, nav status, and live announcements', () => {
+  assert.match(htmlSource, /<button id="btn-deliveries"[^>]*popovertarget="deliveries-popover"[^>]*aria-label="Deliveries"/);
+  assert.match(htmlSource, /<div id="deliveries-popover"[^>]*popover[^>]*role="region" aria-label="Delivery quests"/);
+  assert.match(htmlSource, /id="delivery-job-list" class="delivery-job-list"/);
+  assert.match(htmlSource, /id="delivery-nav" class="delivery-nav" hidden aria-label="Delivery navigation"/);
+  assert.match(htmlSource, /id="delivery-arrow"[^>]*aria-hidden="true"/);
+  assert.match(htmlSource, /id="delivery-announcement"[^>]*aria-live="polite"/);
+});
+
+test('delivery menu builds safe job buttons and connects start, abandon, and choose-another actions', () => {
+  assert.match(mainSource, /for \(const job of deliveryQuests\.jobs\)/);
+  assert.match(mainSource, /name\.textContent = job\.title/);
+  assert.match(mainSource, /details\.textContent = `\$\{job\.pickup\.name\} → \$\{job\.dropoff\.name\}`/);
+  assert.match(mainSource, /button\.setAttribute\('aria-label', `\$\{job\.title\}: pickup at \$\{job\.pickup\.name\}, deliver to \$\{job\.dropoff\.name\}`\)/);
+  assert.match(mainSource, /deliveryQuests\.start\(jobId\)/);
+  assert.match(mainSource, /deliveryQuests\.abandon\(\)/);
+  assert.match(mainSource, /dataset\.deliveryAction === 'choose-another'/);
+  assert.match(mainSource, /closePopovers\(\);\s*deliveryButton\?\.focus\(\)/);
+  assert.match(mainSource, /deliveryMenuList\.querySelector\('\[data-delivery-job\]'\)\?\.focus\(\)/);
+  assert.match(mainSource, /announceDelivery\(`Delivery accepted:/);
+  assert.match(mainSource, /announceDelivery\(`Delivery abandoned:/);
+});
+
+test('navigation HUD follows active stage, computes screen-relative direction and direct distance', () => {
+  assert.match(mainSource, /deliveryNav\.hidden = !active \|\| split\.drawn/);
+  assert.match(mainSource, /deliveryStageEl\.textContent = stage === 'to-pickup' \? 'Pickup' : 'Deliver'/);
+  assert.match(mainSource, /deliveryTargetEl\.textContent = destination\.name/);
+  assert.match(mainSource, /const distance = Math\.hypot\(dx, dz\)/);
+  assert.match(mainSource, /Math\.atan2\(viewX, viewZ\)/);
+  assert.match(mainSource, /Math\.atan2\(dx, dz\)/);
+  assert.match(mainSource, /Math\.atan2\(Math\.sin\(targetYaw - viewYaw\), Math\.cos\(targetYaw - viewYaw\)\)/);
+  assert.match(mainSource, /formatDeliveryDistance\(distance\)/);
+  assert.match(mainSource, /metres \/ mile\)\.toFixed\(1\)/);
+  assert.match(mainSource, /metres \* 3\.28084/);
+  assert.match(mainSource, /deliveryNav\.style\.setProperty\('--delivery-arrow-angle'/);
+});
+
+test('delivery HUD refreshes after quest transitions, preserves map projection, and hides cleanly', () => {
+  const questUpdateAt = mainSource.indexOf('deliveryQuests.update(controllerManager.getActiveEntity()?.position)');
+  const hudUpdateAt = mainSource.indexOf('renderDeliveryHud();', questUpdateAt);
+  const mapDestinationAt = mainSource.indexOf('mapSystem.setQuestDestination?.(split.drawn ? null : deliveryQuests.destination)');
+  assert.ok(questUpdateAt >= 0 && hudUpdateAt > questUpdateAt && mapDestinationAt > hudUpdateAt);
+  assert.match(mainSource, /if \(on && deliveryPopover\?\.matches\(':popover-open'\)\) deliveryPopover\.hidePopover\(\)/);
+  assert.match(cssSource, /body\.split \.delivery-nav,[\s\S]*body\.split #deliveries-popover \{ display: none; \}/);
+  assert.match(cssSource, /body\.hud-minimized \.delivery-nav \{ display: none; \}/);
+  assert.match(cssSource, /body\.hud-minimized \.toolbar > :not\(#btn-toggle-hud\)/);
+  assert.match(cssSource, /\.delivery-nav \{[\s\S]*pointer-events: none;/);
+  assert.match(mainSource, /announceDelivery\(`Parcel picked up\. Deliver to/);
+  assert.match(mainSource, /announceDelivery\(`Delivery complete:/);
+});
+
+test('main resets quests with the game without mixing them into player-position saves', () => {
+  const resetAt = mainSource.indexOf('function resetGame()');
+  const saveStateAt = mainSource.indexOf('function savePlayerState()');
+  assert.ok(resetAt >= 0 && saveStateAt >= 0 && resetAt > saveStateAt);
+  const resetBody = mainSource.slice(resetAt, mainSource.indexOf('\n  }', resetAt));
+  assert.match(resetBody, /deliveryQuests\.reset\(\)/);
+
+  const saveBodyEnd = mainSource.indexOf('\n  const keptCamera', saveStateAt);
+  const saveBody = mainSource.slice(saveStateAt, saveBodyEnd);
+  assert.doesNotMatch(saveBody, /deliveryQuests|delivery-quest/);
+});
+
+test('map quest destination is validated and cached independently of manual waypoints', () => {
+  const setterAt = mapSource.indexOf('setQuestDestination(destination)');
+  const setterEnd = mapSource.indexOf('\n  setPursuer(', setterAt);
+  assert.ok(setterAt >= 0 && setterEnd > setterAt);
+  const setter = mapSource.slice(setterAt, setterEnd);
+  assert.match(setter, /Number\.isFinite\(destination\.x\)/);
+  assert.match(setter, /Number\.isFinite\(destination\.z\)/);
+  assert.match(setter, /destination\.kind === 'pickup' \|\| destination\.kind === 'dropoff'/);
+  assert.match(setter, /JSON\.stringify\(\[next\.kind, next\.name, next\.x, next\.z\]\)/);
+  assert.match(setter, /this\.questRoute = null/);
+  assert.doesNotMatch(setter, /this\.waypoint\s*=/);
+
+  const routeAt = mapSource.indexOf('questRouteFor(r, x, z)');
+  const routeEnd = mapSource.indexOf('\n  // Lamp: another player\'s radar', routeAt);
+  const route = mapSource.slice(routeAt, routeEnd);
+  assert.match(route, /r\.questRoute/);
+  assert.match(route, /findRoute\(x, z, destination\.x, destination\.z\)/);
+  assert.match(route, /Math\.hypot\(x - c\.x, z - c\.z\) < 15/);
+  assert.doesNotMatch(route, /r\.route\s*=/);
+});
+
+test('map renders dashed cyan quest routing and a distinct marker on primary and full maps', () => {
+  const routeAt = mapSource.indexOf('function drawQuestRoute(');
+  const routeEnd = mapSource.indexOf('\n}', routeAt);
+  const questRoute = mapSource.slice(routeAt, routeEnd);
+  assert.match(questRoute, /ctx\.setLineDash\(\[6, 4\]\)/);
+  assert.match(questRoute, /ctx\.strokeStyle = MAP\.search/);
+
+  const miniAt = mapSource.indexOf('renderMinimap(r = this)');
+  const fullAt = mapSource.indexOf('renderFullMap() {', miniAt);
+  const minimap = mapSource.slice(miniAt, fullAt);
+  const fullMap = mapSource.slice(fullAt, mapSource.indexOf('drawOverview(ctx, v, ent)', fullAt));
+  assert.match(minimap, /r === this && this\.questDestination/);
+  assert.match(minimap, /drawQuestRoute\(ctx, this\.questRouteFor\(r, px, pz\)/);
+  assert.match(minimap, /drawQuestWaypoint\(ctx, qx, qy, 5/);
+  assert.match(fullMap, /drawQuestRoute\(ctx, this\.questRouteFor\(this, ent\.position\.x, ent\.position\.z\)/);
+  assert.match(fullMap, /drawQuestWaypoint\(ctx, toX\(this\.questDestination\.x\)/);
+});
+
+test('main supplies the quest destination before each map update and clears it in split screen', () => {
+  const setterAt = mainSource.indexOf('mapSystem.setQuestDestination?.(split.drawn ? null : deliveryQuests.destination)');
+  const updateAt = mainSource.indexOf('mapSystem.update();', setterAt);
+  assert.ok(setterAt >= 0 && updateAt > setterAt);
 });
 

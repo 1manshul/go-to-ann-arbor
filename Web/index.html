@@ -104,6 +104,7 @@
       <symbol id="i-twilight" viewBox="0 0 24 24"><path d="M3 15.5h18M7.5 19h9M8 15.5a4 4 0 0 1 8 0M17.5 4v3.2M15.9 5.6h3.2M7 7.4v1.8M6.1 8.3h1.8"/></symbol>
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.6A7.8 7.8 0 0 1 9.4 4.5a7.8 7.8 0 1 0 10.1 10.1z"/></symbol>
       <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21.2s-6.6-5.7-6.6-11.2a6.6 6.6 0 0 1 13.2 0c0 5.5-6.6 11.2-6.6 11.2z"/><circle cx="12" cy="10" r="2.4"/></symbol>
+      <symbol id="i-delivery" viewBox="0 0 24 24"><path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5zM3.5 7.5 12 12l8.5-4.5M12 12v9M7.6 5.3l8.7 4.6"/></symbol>
       <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 4.5 3.5 6.6v13l5.5-2.1 6 2.1 5.5-2.1v-13L15 6.6 9 4.5zM9 4.5v13M15 6.6v13"/></symbol>
       <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
       <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3.5 3.5l17 17M10.6 5.6c.5-.1.9-.1 1.4-.1 6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-2.4 3.2M6.6 6.6A15.6 15.6 0 0 0 2.5 12s3.5 6.5 9.5 6.5c1.6 0 3.1-.4 4.4-1.1M9.9 9.9a2.8 2.8 0 0 0 4.2 4.2"/></symbol>
@@ -175,6 +176,10 @@
       <button id="btn-open-map" class="tool-btn" type="button" title="Full Ann Arbor street map [M]">
         <svg class="icon" aria-hidden="true"><use href="#i-map"/></svg><span class="tool-label">Map</span><kbd data-key="KeyM" data-pad="MENU">M</kbd>
       </button>
+      <button id="btn-deliveries" class="tool-btn delivery-launcher" type="button" popovertarget="deliveries-popover"
+        title="Delivery quests" aria-label="Deliveries" aria-expanded="false">
+        <svg class="icon" aria-hidden="true"><use href="#i-delivery"/></svg><span class="tool-label">Deliveries</span>
+      </button>
       <span class="toolbar-divider" aria-hidden="true"></span>
       <button id="btn-record" class="tool-btn icon-only" type="button" title="Record a video" aria-label="Record a video" aria-pressed="false">
         <svg class="icon" aria-hidden="true"><use href="#i-record"/></svg><span class="rec-time" hidden></span>
@@ -192,6 +197,24 @@
         <svg class="icon icon-hide" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon icon-show" aria-hidden="true"><use href="#i-eye-off"/></svg>
       </button>
     </div>
+  </div>
+
+  <aside id="delivery-nav" class="delivery-nav" hidden aria-label="Delivery navigation">
+    <svg id="delivery-arrow" class="delivery-nav-arrow" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 2 3 22l9-5 9 5z"/>
+    </svg>
+    <div class="delivery-nav-copy">
+      <span id="delivery-stage" class="delivery-nav-stage">Pickup</span>
+      <span id="delivery-target" class="delivery-nav-target"></span>
+    </div>
+    <span id="delivery-distance" class="delivery-nav-distance" aria-hidden="true"></span>
+  </aside>
+  <div id="delivery-announcement" class="delivery-sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <div id="deliveries-popover" class="popover delivery-popover" popover data-side="below" data-anchor="hud-toolbar"
+    role="region" aria-label="Delivery quests">
+    <div id="deliveries-title" class="pop-title">Available deliveries</div>
+    <div id="delivery-job-list" class="delivery-job-list"></div>
   </div>
 
   <!-- Reset: everything back where a first play starts -->

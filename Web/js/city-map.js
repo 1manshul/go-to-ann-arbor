@@ -709,6 +709,49 @@ function drawWaypoint(ctx, x, y, r) {
   ctx.fill();
 }
 
+// Delivery route: cyan dashes on a dark casing, separate from the player's solid maize waypoint route.
+function drawQuestRoute(ctx, pts, toX, toY, width) {
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath();
+  pts.forEach((p, i) => (i ? ctx.lineTo(toX(p.x), toY(p.z)) : ctx.moveTo(toX(p.x), toY(p.z))));
+  ctx.strokeStyle = MAP.halo;
+  ctx.lineWidth = width + 3;
+  ctx.stroke();
+  ctx.strokeStyle = MAP.search;
+  ctx.lineWidth = width;
+  ctx.stroke();
+  ctx.restore();
+}
+
+// Delivery target: a cyan diamond with an inward parcel-like mark, distinct from the round manual waypoint.
+function drawQuestWaypoint(ctx, x, y, r, angle = 0) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.fillStyle = MAP.halo;
+  ctx.beginPath();
+  ctx.moveTo(0, -r - 2);
+  ctx.lineTo(r + 2, 0);
+  ctx.lineTo(0, r + 2);
+  ctx.lineTo(-r - 2, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = MAP.search;
+  ctx.beginPath();
+  ctx.moveTo(0, -r);
+  ctx.lineTo(r, 0);
+  ctx.lineTo(0, r);
+  ctx.lineTo(-r, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = MAP.halo;
+  ctx.fillRect(-r * 0.34, -r * 0.34, r * 0.68, r * 0.68);
+  ctx.restore();
+}
+
 const overlaps = (boxes, b) => boxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
 
 class CityMapSystem {
@@ -771,6 +814,8 @@ class CityMapSystem {
     this.textWidths = new Map();
     // No GPS route until a teleport sets one; Clear route on the full map takes it away
     this.waypoint = null;
+    this.questDestination = null;
+    this.questDestinationKey = null;
 
     // Street names measured before the web font arrived would be spaced for the fallback font: measure & draw again
     if (document.fonts) {
@@ -1536,6 +1581,22 @@ class CityMapSystem {
   // the police helicopter over the player, or null (main.js, each frame): its mark on both maps
   setPoliceHeli(at) { this.policeHeli = at || null; }
 
+  // The delivery route is an overlay of its own; it never takes ownership of the player's manual waypoint.
+  setQuestDestination(destination) {
+    const valid = destination && Number.isFinite(destination.x) && Number.isFinite(destination.z) &&
+      typeof destination.name === 'string' && destination.name.trim() &&
+      (destination.kind === 'pickup' || destination.kind === 'dropoff');
+    const next = valid ? Object.freeze({
+      name: destination.name.trim(), x: destination.x, z: destination.z, kind: destination.kind
+    }) : null;
+    const key = next ? JSON.stringify([next.kind, next.name, next.x, next.z]) : null;
+    if (key === this.questDestinationKey) return;
+    this.questDestination = next;
+    this.questDestinationKey = key;
+    this.questRoute = null;
+    for (const r of this.radars || []) r.questRoute = null;
+  }
+
   // the cruiser chasing the player, or null (main.js, each frame): its dot on both maps, and the radar's edge flashing
   setPursuer(car) {
     this.pursuer = car || null;
@@ -1572,6 +1633,23 @@ class CityMapSystem {
     }
     r.route = { waypoint: this.waypoint, x, z, pts: findRoute(x, z, this.waypoint.x, this.waypoint.z) };
     return r.route.pts;
+  }
+
+  // Keep this cache separate from r.route, which belongs to the independent manual waypoint.
+  questRouteFor(r, x, z) {
+    const destination = this.questDestination;
+    if (!destination) return null;
+    const c = r.questRoute;
+    if (c && c.key === this.questDestinationKey && Math.hypot(x - c.x, z - c.z) < 15) {
+      c.pts[0].x = x;
+      c.pts[0].z = z;
+      return c.pts;
+    }
+    r.questRoute = {
+      key: this.questDestinationKey, x, z,
+      pts: findRoute(x, z, destination.x, destination.z)
+    };
+    return r.questRoute.pts;
   }
 
   // Lamp: another player's radar (split screen, split-screen.js): its own canvas and street label, centred on their
@@ -1700,6 +1778,10 @@ class CityMapSystem {
       drawRoute(ctx, this.routeFor(r, px, pz), toX, toY, 3);
       drawWaypoint(ctx, wx, wy, 4.5);
     }
+    // Quest routes are primary-player-only; split-screen's second radar has a different driver and no quest.
+    if (r === this && this.questDestination) {
+      drawQuestRoute(ctx, this.questRouteFor(r, px, pz), toX, toY, 3);
+    }
 
     // Landmark blips
     for (const lm of LANDMARKS) {
@@ -1737,6 +1819,16 @@ class CityMapSystem {
       const cx = toX(this.policeHeli.x), cy = toY(this.policeHeli.z);
       const k = Math.max(Math.abs(cx) / (w * 0.44), Math.abs(cy) / (h * 0.44), 1);
       drawPoliceHeli(ctx, cx / k, cy / k, 4.2);
+    }
+
+    if (r === this && this.questDestination) {
+      let qx = toX(this.questDestination.x), qy = toY(this.questDestination.z);
+      const inset = 9;
+      const maxX = Math.max(0, w * 0.48 - inset), maxY = Math.max(0, h * 0.48 - inset);
+      const factor = Math.min(1, maxX / Math.max(Math.abs(qx), 1e-9), maxY / Math.max(Math.abs(qy), 1e-9));
+      const offscreen = Math.abs(qx) > maxX || Math.abs(qy) > maxY;
+      if (offscreen) { qx *= factor; qy *= factor; }
+      drawQuestWaypoint(ctx, qx, qy, 5, offscreen ? Math.atan2(qy, qx) + Math.PI / 2 : 0);
     }
 
 
@@ -1850,6 +1942,10 @@ class CityMapSystem {
       const wy = toY(this.waypoint.z);
       drawRoute(ctx, this.routeFor(this, ent.position.x, ent.position.z), toX, toY, 4);
       drawWaypoint(ctx, wx, wy, 7);
+    }
+    if (this.questDestination) {
+      drawQuestRoute(ctx, this.questRouteFor(this, ent.position.x, ent.position.z), toX, toY, 4);
+      drawQuestWaypoint(ctx, toX(this.questDestination.x), toY(this.questDestination.z), 7);
     }
 
 
